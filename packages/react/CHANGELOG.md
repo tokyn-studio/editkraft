@@ -1,5 +1,12 @@
 # @editkraft/react
 
+## 0.14.2
+
+### Patch Changes
+
+- Updated dependencies
+  - @editkraft/schema@0.11.0
+
 ## 0.14.1
 
 ### Patch Changes

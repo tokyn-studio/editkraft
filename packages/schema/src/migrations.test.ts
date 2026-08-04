@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   EK_MIGRATIONS,
+  collectionItemHistoryMigration,
   collectionsMigration,
   ekMigrations,
   i18nMigration,
@@ -8,13 +9,14 @@ import {
 } from "./migrations";
 
 describe("ekMigrations", () => {
-  it("liefert die fünf Migrationen in fester Reihenfolge mit CLI-Suffixen", () => {
+  it("liefert die sechs Migrationen in fester Reihenfolge mit CLI-Suffixen", () => {
     expect(ekMigrations().map((m) => m.name)).toEqual([
       "editkraft_init",
       "editkraft_i18n",
       "editkraft_globals",
       "editkraft_symbols",
       "editkraft_collections",
+      "editkraft_collection_item_history",
     ]);
   });
 
@@ -27,6 +29,12 @@ describe("ekMigrations", () => {
     expect(byName["editkraft_symbols"]).toContain("public.ek_symbols");
     expect(byName["editkraft_collections"]).toContain("public.ek_collections");
     expect(byName["editkraft_collections"]).toContain("public.ek_collection_items");
+    expect(byName["editkraft_collection_item_history"]).toContain(
+      "alter table public.ek_collection_items",
+    );
+    expect(byName["editkraft_collection_item_history"]).toContain(
+      "public.ek_collection_item_versions",
+    );
   });
 
   it("interpoliert die übergebene defaultLocale in i18n- und Collections-SQL", () => {
@@ -64,5 +72,34 @@ describe("initMigration", () => {
     expect(sql).toContain('create policy "ek public reads published pages"');
     expect(sql).toContain("enable row level security");
     expect(sql).not.toMatch(/grant (insert|update|delete).*anon/i);
+  });
+});
+
+describe("collectionItemHistoryMigration", () => {
+  it("fügt die meta-Spalte additiv hinzu (idempotent)", () => {
+    const sql = collectionItemHistoryMigration();
+    expect(sql).toContain(
+      "alter table public.ek_collection_items\n  add column if not exists meta jsonb not null default '{}'::jsonb;",
+    );
+  });
+
+  it("legt ek_collection_item_versions ohne anon/authenticated-Zugriff an (Studio-intern)", () => {
+    const sql = collectionItemHistoryMigration();
+    expect(sql).toContain("create table if not exists public.ek_collection_item_versions");
+    expect(sql).toContain(
+      "references public.ek_collection_items (id) on delete cascade",
+    );
+    expect(sql).toContain("enable row level security");
+    expect(sql).toContain("grant all on public.ek_collection_item_versions to service_role");
+    expect(sql).not.toMatch(/grant .*ek_collection_item_versions.*to anon/i);
+    expect(sql).not.toMatch(/grant .*ek_collection_item_versions.*to authenticated/i);
+  });
+
+  it("ist Teil der ekMigrations-Liste, als letzte Migration", () => {
+    const migrations = ekMigrations();
+    expect(migrations[migrations.length - 1]).toEqual({
+      name: "editkraft_collection_item_history",
+      sql: collectionItemHistoryMigration(),
+    });
   });
 });

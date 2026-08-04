@@ -129,6 +129,7 @@ export {
   globalsMigration,
   symbolsMigration,
   collectionsMigration,
+  collectionItemHistoryMigration,
   ekMigrations,
   EK_MIGRATIONS,
   type EkMigration,
