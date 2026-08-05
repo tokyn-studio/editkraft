@@ -1,5 +1,15 @@
 # @editkraft/schema
 
+## 0.11.0
+
+### Minor Changes
+
+- Collection items get SEO metadata and a version history, mirroring pages:
+
+  - **`ek_collection_items.meta`**: new jsonb column (same shape as `ek_pages.meta`), additive migration `collectionItemHistoryMigration()`/`editkraft_collection_item_history`. Unversioned, takes effect immediately — same behavior as page meta.
+  - **`ek_collection_item_versions`**: new append-only table mirroring `ek_page_versions` (`item_id`, `data`, `created_by`, `created_at`). Studio-internal editorial history only — unlike pages, the public renderer reads collection items from the self-contained `published_data` snapshot, never through a versions table, so this table gets no anon/authenticated grant or RLS read policy (service_role only).
+  - Exported from `ekMigrations()`/`EK_MIGRATIONS` as the sixth migration, and as `collectionItemHistoryMigration` from the package root, alongside the other `*Migration()` functions.
+
 ## 0.10.0
 
 ### Minor Changes

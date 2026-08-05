@@ -352,6 +352,60 @@ create policy "ek public reads published collection items"
 `;
 }
 
+/**
+ * Collection-item SEO + history migration (mirrors `ek_pages`/`ek_page_versions`
+ * for `ek_collection_items`). Ships as its OWN, separate migration — existing
+ * installations already ran `collectionsMigration()` once; editing that
+ * function's SQL in place would never reach them, exactly like the i18n
+ * migration (see its docstring).
+ *
+ * `meta` is a plain, unversioned column (like `ek_pages.meta`): editing it
+ * takes effect immediately, independent of draft/publish state, and is
+ * covered by the existing "ek public reads published collection items"
+ * policy on `ek_collection_items` (no new grant needed for the column).
+ *
+ * `ek_collection_item_versions` is Studio-internal editorial history only —
+ * unlike pages, the public renderer reads collection items from the
+ * self-contained `published_data` snapshot, never through a versions table.
+ * So, unlike `ek_page_versions`, this table gets NO anon/authenticated grant
+ * or read policy at all: service_role only (same pattern as e.g.
+ * `site_connections`/`billing_events` in the Studio's own control-plane schema).
+ *
+ * Additive and idempotent: `if not exists` / `drop policy if exists` guards,
+ * safe to run on existing installations and safe to re-run.
+ */
+export function collectionItemHistoryMigration(): string {
+  return `-- Editkraft collection-item SEO + history: mirrors ek_pages/ek_page_versions
+-- for ek_collection_items. Additive; safe to run on existing installations.
+
+-- ---------------------------------------------------------------------------
+-- ek_collection_items.meta (SEO title/description/…, same shape as ek_pages.meta)
+-- ---------------------------------------------------------------------------
+alter table public.ek_collection_items
+  add column if not exists meta jsonb not null default '{}'::jsonb;
+
+-- ---------------------------------------------------------------------------
+-- ek_collection_item_versions (append-only; every save is a new version).
+-- Studio-internal only — the public renderer reads published_data directly,
+-- never this table, so it gets no anon/authenticated grant or policy.
+-- ---------------------------------------------------------------------------
+create table if not exists public.ek_collection_item_versions (
+  id uuid primary key default gen_random_uuid(),
+  item_id uuid not null references public.ek_collection_items (id) on delete cascade,
+  data jsonb not null,
+  created_by uuid,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists ek_collection_item_versions_item_id_idx
+  on public.ek_collection_item_versions (item_id);
+
+alter table public.ek_collection_item_versions enable row level security;
+
+grant all on public.ek_collection_item_versions to service_role;
+`;
+}
+
 /** Eine ek_-Migration: `name` ist der Dateinamens-Suffix ohne Timestamp. */
 export interface EkMigration {
   name: string;
@@ -360,9 +414,10 @@ export interface EkMigration {
 
 /**
  * Alle ek_-Migrationen in Anwendungs-Reihenfolge (init → i18n → globals →
- * symbols → collections). `name` entspricht exakt dem Suffix, den das CLI
- * für die Dateinamen nutzt (`<timestamp>_<name>.sql`) — Konsumenten wie das
- * Studio schreiben ihn 1:1 in `supabase_migrations.schema_migrations`.
+ * symbols → collections → collection item history). `name` entspricht exakt
+ * dem Suffix, den das CLI für die Dateinamen nutzt (`<timestamp>_<name>.sql`)
+ * — Konsumenten wie das Studio schreiben ihn 1:1 in
+ * `supabase_migrations.schema_migrations`.
  */
 export function ekMigrations(options?: { defaultLocale?: string }): EkMigration[] {
   const defaultLocale = options?.defaultLocale ?? DEFAULT_LOCALE;
@@ -372,6 +427,7 @@ export function ekMigrations(options?: { defaultLocale?: string }): EkMigration[
     { name: "editkraft_globals", sql: globalsMigration() },
     { name: "editkraft_symbols", sql: symbolsMigration() },
     { name: "editkraft_collections", sql: collectionsMigration(defaultLocale) },
+    { name: "editkraft_collection_item_history", sql: collectionItemHistoryMigration() },
   ];
 }
 
