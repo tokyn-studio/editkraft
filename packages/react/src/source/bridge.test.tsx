@@ -249,7 +249,7 @@ describe("EditkraftSourceBridge", () => {
     embed();
     const { container, unmount } = render(<Page />);
     fromStudio(createMessage("ek:git-hello", {}));
-    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(2);
+    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(3);
     const h1 = container.querySelector("h1")!;
     unmount();
     expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(0);
@@ -330,22 +330,21 @@ describe("EditkraftSourceBridge", () => {
     expect(sent("ek:git-text-edit")[4].occurrence).toEqual({ index: 2, total: 3 });
   });
 
-  it("genau ein ek:git-ready pro Hello – auch unter React StrictMode", () => {
+  it("genau ein ek:git-ready pro Seiten-Load – egal wie viele Hellos kommen (auch unter StrictMode)", () => {
     embed();
     render(
       <StrictMode>
         <Page />
       </StrictMode>,
     );
-    fromStudio(createMessage("ek:git-hello", {}));
+    // Das Studio wiederholt sein Hello, bis ein Ready ankommt – und oft darüber hinaus.
+    for (let i = 0; i < 5; i++) fromStudio(createMessage("ek:git-hello", {}));
     expect(sent("ek:git-ready")).toHaveLength(1);
-    fromStudio(createMessage("ek:git-hello", {}));
-    expect(sent("ek:git-ready")).toHaveLength(2);
-    // Nur ein Listener-Satz / eine UI aktiv.
-    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(2);
+    // Nur ein Listener-Satz / eine UI aktiv (Style, Pill, Toolbar).
+    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(3);
   });
 
-  it("Reload: meldet sich einmal selbst, das folgende Hello löst kein zweites Ready aus", () => {
+  it("Reload: aktiviert still aus dem sessionStorage und beantwortet genau das erste Hello", () => {
     embed();
     vi.useFakeTimers();
     window.sessionStorage.setItem("editkraft:git-studio-origin", STUDIO);
@@ -354,29 +353,40 @@ describe("EditkraftSourceBridge", () => {
         <Page />
       </StrictMode>,
     );
-    // Re-Announce nach Full-Reload funktioniert ohne Hello – trotz StrictMode-Doppelmount nur einmal.
-    expect(sent("ek:git-ready")).toHaveLength(1);
+    // Editieren funktioniert nach dem Reload sofort, aber ohne eigene Ready-Meldung.
+    expect(sent("ek:git-ready")).toHaveLength(0);
     fireEvent.click(container.querySelector("h1")!);
     expect(container.querySelector("h1")!.hasAttribute("contenteditable")).toBe(true);
     fireEvent.keyDown(container.querySelector("h1")!, { key: "Escape" });
 
-    // Hello des Studios zum selben Load: schon beantwortet.
-    fromStudio(createMessage("ek:git-hello", {}));
+    // Hello-Retry des Studios (alle 500 ms), auch weit nach dem Load: genau ein Ready.
+    for (let i = 0; i < 20; i++) {
+      fromStudio(createMessage("ek:git-hello", {}));
+      vi.advanceTimersByTime(500);
+    }
     expect(sent("ek:git-ready")).toHaveLength(1);
-    // Jedes weitere Hello wird normal beantwortet.
-    fromStudio(createMessage("ek:git-hello", {}));
-    expect(sent("ek:git-ready")).toHaveLength(2);
+    expect(sent("ek:git-ready")[0]).toMatchObject({ pathname: window.location.pathname, annotated: 5 });
   });
 
-  it("Reload: ein spätes Hello (nach dem Dedupe-Fenster) wird beantwortet", () => {
+  it("ein Hello nach einem Pfadwechsel wird wieder beantwortet – einmal je Pfad", () => {
     embed();
-    vi.useFakeTimers();
-    window.sessionStorage.setItem("editkraft:git-studio-origin", STUDIO);
     render(<Page />);
-    expect(sent("ek:git-ready")).toHaveLength(1);
-    vi.advanceTimersByTime(6000);
+    const start = window.location.pathname;
     fromStudio(createMessage("ek:git-hello", {}));
-    expect(sent("ek:git-ready")).toHaveLength(2);
+    fromStudio(createMessage("ek:git-hello", {}));
+    expect(sent("ek:git-ready")).toHaveLength(1);
+
+    window.history.pushState({}, "", "/other");
+    try {
+      fromStudio(createMessage("ek:git-hello", {}));
+      fromStudio(createMessage("ek:git-hello", {}));
+      expect(sent("ek:git-ready")).toHaveLength(2);
+      expect(sent("ek:git-ready")[1].pathname).toBe("/other");
+    } finally {
+      window.history.pushState({}, "", start);
+    }
+    fromStudio(createMessage("ek:git-hello", {}));
+    expect(sent("ek:git-ready")).toHaveLength(3);
   });
 
   it("zwei eingebundene Bridges registrieren nur einen Listener-Satz", () => {
@@ -389,7 +399,7 @@ describe("EditkraftSourceBridge", () => {
     );
     fromStudio(createMessage("ek:git-hello", {}));
     expect(sent("ek:git-ready")).toHaveLength(1);
-    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(2);
+    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(3);
     const h1 = container.querySelector("h1")!;
     fireEvent.click(h1);
     h1.textContent = "Once";
@@ -563,39 +573,5 @@ describe("EditkraftSourceBridge", () => {
     fireEvent.mouseOver(a);
     fireEvent.click(document.querySelector("button[data-ek-git-ui]")!);
     expect(window.getSelection()!.toString()).toBe("About");
-  });
-
-  it("formatierter Text (data-ek-rich): Outline + Hinweis-Pill, nicht editierbar, keine Nachricht", () => {
-    embed();
-    const { container } = render(<Pricing />);
-    fromStudio(createMessage("ek:git-hello", {}));
-    post.mockClear();
-    const rich = container.querySelector("div[data-ek-rich]") as HTMLElement;
-    const pill = document.querySelector("button[data-ek-git-ui]") as HTMLButtonElement;
-
-    // Hover auf einem Kind-Element des Containers trifft den Container.
-    fireEvent.mouseOver(rich.querySelector("em")!);
-    expect(rich.getAttribute("data-ek-git-hover")).toBe("rich");
-    expect(pill.style.display).toBe("block");
-    expect(pill.textContent).toBe("Formatted text — edit coming soon");
-
-    // Klick: nicht editierbar, Bridge fängt nichts ab (Links im Text funktionieren).
-    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    let bridgePrevented = true;
-    const link = rich.querySelector("a")!;
-    link.addEventListener("click", (e) => { bridgePrevented = e.defaultPrevented; e.preventDefault(); }, { once: true });
-    link.dispatchEvent(click);
-    expect(bridgePrevented).toBe(false);
-    fireEvent.click(rich);
-    const alt = new MouseEvent("click", { bubbles: true, cancelable: true, altKey: true });
-    rich.dispatchEvent(alt);
-    fireEvent.click(pill);
-    expect(rich.hasAttribute("contenteditable")).toBe(false);
-
-    // Auch ein Rich-Container mit reinem Text bleibt gesperrt.
-    const plainRich = container.querySelector("p[data-ek-rich]") as HTMLElement;
-    fireEvent.click(plainRich);
-    expect(plainRich.hasAttribute("contenteditable")).toBe(false);
-    expect(post).not.toHaveBeenCalled();
   });
 });

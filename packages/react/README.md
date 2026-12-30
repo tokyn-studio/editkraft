@@ -12,7 +12,7 @@ the site into CMS blocks.
 > **Status — git mode: early access.** Text and image editing is built and
 > tested on a real site; the release containing it is not on npm yet. If
 > `@editkraft/react/source` cannot be resolved, your installed version predates
-> it. Formatted text, blog posts and an AI agent are planned.
+> it. Blog posts and an AI agent are planned.
 
 This package is the only thing a site needs for git mode. The editor (the
 hosted Studio at `studio.editkraft.com`) is a separate, closed-source product.
@@ -83,8 +83,12 @@ Tested with Next.js 15.5 and 16 (App Router), each with Turbopack and webpack.
 - Only host elements, `<Link>` and `<Image>` are annotated — text passed to
   your own components is editable where a host element finally renders it.
 - Text assembled from several parts (`© {year} {name}`) is not editable.
-- Formatted text (`dangerouslySetInnerHTML`) is detected but not editable yet,
-  and only when the prop sits directly on a host element.
+- Formatted text (`dangerouslySetInnerHTML`) is editable with a small toolbar
+  (bold, italic, link, bulleted list) as long as the block only uses `p`, `br`,
+  `strong`/`b`, `em`/`i`, `u`, `a href`, `ul`/`ol`/`li` and attribute-free
+  `span`. Blocks with anything else (images, headings, classes, styles) stay
+  locked, so no markup is ever lost. The prop must sit directly on a host
+  element.
 
 Annotation rules, the `ek:git-*` message protocol, `planSetupEdits`
 (`@editkraft/react/source/setup`) and troubleshooting:

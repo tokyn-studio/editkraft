@@ -119,7 +119,8 @@ export type EkGlobalUpdateMessage = z.infer<typeof ekGlobalUpdateMessage>;
 // samt Quelltext-Position (`loc` = "<pfad>:<zeile>:<spalte>" aus `data-ek-loc`),
 // das Studio committet sie auf einen Draft-Branch.
 //
-//   site → studio: ek:git-ready, ek:git-navigated, ek:git-text-edit, ek:git-image-pick
+//   site → studio: ek:git-ready, ek:git-navigated, ek:git-text-edit, ek:git-rich-edit,
+//                  ek:git-image-pick
 //   studio → site: ek:git-hello (Handshake), ek:git-image-set, ek:git-revert
 
 /** Studio → Site: Handshake. Die Site antwortet mit `ek:git-ready`. */
@@ -183,6 +184,47 @@ export const ekGitTextEditMessage = z.object({
 });
 export type EkGitTextEditMessage = z.infer<typeof ekGitTextEditMessage>;
 
+/** Site → Studio: formatierter Text (`data-ek-rich`, per `dangerouslySetInnerHTML`
+ *  gerendert) wurde geändert.
+ *
+ *  - `oldHtml`: das `innerHTML` des Elements, wie es vor dem Edit im DOM stand –
+ *    beim ersten Edit eines Elements exakt das vom Server gelieferte Markup (vor
+ *    jeder DOM-Änderung erfasst; das Studio sucht diesen String im Quelltext),
+ *    bei jedem weiteren Edit desselben Elements das `newHtml` des vorherigen.
+ *  - `newHtml`: kanonische Serialisierung des bearbeiteten Inhalts. Besteht immer
+ *    `sanitizeRichHtml` (nur Allowlist-Tags, einziges Attribut `<a href>`); das
+ *    Studio prüft serverseitig mit derselben Funktion erneut.
+ *  - `oldText` / `newText`: gerenderter Text, Whitespace normalisiert.
+ *  - `occurrence`: Position unter allen `data-ek-rich`-Elementen der Seite mit
+ *    demselben ORIGINAL-`innerHTML`.
+ *  - `context`: Originaltext (max. 80 Zeichen) des vorherigen / nächsten
+ *    annotierten "simple text"-Elements; `null` am Seitenanfang/-ende. */
+export const ekGitRichEditMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-rich-edit"),
+  editId: z.string(),
+  loc: z.string().nullable(),
+  pathname: z.string(),
+  oldHtml: z.string(),
+  newHtml: z.string(),
+  oldText: z.string(),
+  newText: z.string(),
+  tag: z.string(),
+  occurrence: z
+    .object({
+      index: z.number().int().nonnegative(),
+      total: z.number().int().positive(),
+    })
+    .optional(),
+  context: z
+    .object({
+      before: z.string().nullable(),
+      after: z.string().nullable(),
+    })
+    .optional(),
+});
+export type EkGitRichEditMessage = z.infer<typeof ekGitRichEditMessage>;
+
 /** Site → Studio: Bild angeklickt – das Studio öffnet die Bildauswahl. */
 export const ekGitImagePickMessage = z.object({
   ...base,
@@ -204,7 +246,7 @@ export const ekGitImageSetMessage = z.object({
 });
 export type EkGitImageSetMessage = z.infer<typeof ekGitImageSetMessage>;
 
-/** Studio → Site: Edit lokal zurücknehmen (alter Text / altes Bild). */
+/** Studio → Site: Edit lokal zurücknehmen (alter Text / alter formatierter Text / altes Bild). */
 export const ekGitRevertMessage = z.object({
   ...base,
   type: z.literal("ek:git-revert"),
@@ -225,6 +267,7 @@ export const ekMessage = z.discriminatedUnion("type", [
   ekGitReadyMessage,
   ekGitNavigatedMessage,
   ekGitTextEditMessage,
+  ekGitRichEditMessage,
   ekGitImagePickMessage,
   ekGitImageSetMessage,
   ekGitRevertMessage,

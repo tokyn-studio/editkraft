@@ -81,7 +81,9 @@ a text is editable when it is the direct child of such an element.
 // better: keep the literal in its own element
 <p>© {year} <span>Müller Bau GmbH</span></p>
 
-// NOT editable yet – formatted HTML
+// Editable as formatted text – but only while the HTML sticks to
+// p, br, strong/b, em/i, u, a[href], ul/ol/li and attribute-free span.
+// Classes, inline styles, headings or images lock the whole block.
 <div dangerouslySetInnerHTML={{ __html: html }} />
 ```
 

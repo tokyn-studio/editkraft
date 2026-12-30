@@ -114,6 +114,7 @@ export {
   ekGitImagePickMessage,
   ekGitImageSetMessage,
   ekGitRevertMessage,
+  ekGitRichEditMessage,
   createMessage,
   isAllowedOrigin,
   type EkReadyMessage,
@@ -131,11 +132,20 @@ export {
   type EkGitImagePickMessage,
   type EkGitImageSetMessage,
   type EkGitRevertMessage,
+  type EkGitRichEditMessage,
   type EkMessage,
   type BlockSchemaDescriptor,
 } from "./protocol";
 
 export { RICH_TEXT_ALLOWLIST, sanitizeRichText } from "./rich-text";
+
+export {
+  RICH_HTML_ALLOWLIST,
+  sanitizeRichHtml,
+  isSafeRichHref,
+  type RichHtmlTag,
+  type SanitizeRichHtmlResult,
+} from "./rich-html";
 
 export {
   initMigration,

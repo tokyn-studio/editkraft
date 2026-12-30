@@ -6,8 +6,9 @@ and the security summary see the [root README](../README.md); this page is the
 reference.
 
 > **Status: early access.** Text and image editing works and is tested on a
-> real site. It is not published to npm yet. Formatted text, blog posts and the
-> AI agent are planned.
+> real site. It is not published to npm yet. Formatted text is editable within
+> a small, strict set of tags (see [Formatted text](#formatted-text)). Blog
+> posts and the AI agent are planned.
 
 - [Setup](#setup)
 - [When annotation is active](#when-annotation-is-active)
@@ -184,9 +185,15 @@ Lifecycle:
    the protocol schema.
 3. On `ek:git-hello` → activates: injects its hover/outline styles and a small
    label ("Edit text" / "Change image"), answers `ek:git-ready`, and remembers
-   the Studio origin in `sessionStorage` (`editkraft:git-studio-origin`) so a
-   full reload inside the iframe re-announces itself without a new handshake.
-4. All outbound messages go to `window.parent` with that one origin as
+   the Studio origin in `sessionStorage` (`editkraft:git-studio-origin`). After
+   a full reload inside the iframe the bridge re-activates from there right
+   away (editing works immediately) but stays silent: `ek:git-ready` is only
+   ever sent as the answer to a hello.
+4. `ek:git-ready` goes out **exactly once per page load** (per Studio origin
+   and pathname), no matter how many hellos arrive — the Studio may repeat its
+   hello until it sees the answer. A hello after a client-side route change is
+   answered again, once, with the new pathname.
+5. All outbound messages go to `window.parent` with that one origin as
    `targetOrigin`.
 
 Editing behaviour:
@@ -202,8 +209,51 @@ Editing behaviour:
   For `next/image` the original URL is reported, not the `/_next/image` one.
 - **Links and buttons** keep working. Their text is edited through the hover
   label or <kbd>Alt</kbd>-click.
-- `data-ek-rich` and `data-ek-mixed` elements get an outline and an explanatory
-  label, and never send an edit.
+- **Formatted text** (`data-ek-rich`) is editable when its content stays
+  inside the allowlist — see [Formatted text](#formatted-text). Otherwise it
+  gets an outline and an explanatory label and never sends an edit.
+- `data-ek-mixed` elements get an outline and an explanatory label, and never
+  send an edit.
+
+### Formatted text
+
+Elements rendered with `dangerouslySetInnerHTML` typically hold the most
+important copy of a page (intro, body text, service lists) as an HTML string
+in a content file. They are editable, conservatively:
+
+- **Allowlist.** The only tags that may exist in an editable block are `p`,
+  `br`, `strong`, `b`, `em`, `i`, `u`, `a`, `ul`, `ol`, `li` and `span`. The
+  only attribute is `href` on `<a>`, and it must be `http://…`, `https://…`,
+  `mailto:…`, `tel:…` or a relative target starting with `/` (not `//`) or
+  `#`. No classes, no styles, no event handlers, no comments.
+- **All or nothing.** The bridge walks the current DOM of the block. If it
+  contains anything outside the allowlist (an image, a heading, a `class`, an
+  inline style, an iframe …) the block stays locked with the label "This
+  formatted block uses elements that can't be edited here yet" and nothing is
+  ever posted. Markup is never dropped silently.
+- **Editing.** Click the block (inside a link: use the hover label or
+  <kbd>Alt</kbd>-click). A small toolbar offers Bold, Italic, Link, Bulleted
+  list, Clear formatting and Done. The link target is typed into a field in
+  the toolbar; unsafe targets such as `javascript:` are refused, an empty
+  field removes the link. <kbd>Enter</kbd> starts a new paragraph in
+  paragraph-based content and a new item in lists, and inserts `<br>`
+  everywhere else. The list button is only available where block content is
+  valid HTML (a `<div>`, not a `<p>`). Paste and drop are reduced to plain
+  text. <kbd>Esc</kbd> cancels and restores, blur or Done commits.
+- **Canonical output.** On commit the bridge replaces whatever the browser
+  left behind (`<div>`, `<font>`, `style` attributes, placeholder `<br>`) with
+  clean nodes and serialises them itself — not through `innerHTML`: lowercase
+  allowlisted tags, `<a href="…">` as the only attribute, text escaped. New
+  bold/italic becomes `<strong>`/`<em>` unless the block already uses
+  `<b>`/`<i>`. Untouched parts keep their whitespace exactly.
+- **One validator on both sides.** `sanitizeRichHtml(html)` from
+  `@editkraft/schema` is a strict, DOM-free tokenizer that returns
+  `{ ok: true, html }` or `{ ok: false, reason }`. It does not repair: any tag,
+  attribute, entity-obfuscated scheme, comment, misnesting or non-canonical
+  spelling (`<BR>`, `<br/>`, unquoted attributes) is rejected. The bridge only
+  posts HTML that passes it, and the Studio runs the same function again on
+  the server before it writes to the repository. `RICH_HTML_ALLOWLIST` and
+  `isSafeRichHref` are exported alongside.
 
 ## Message protocol
 
@@ -214,12 +264,13 @@ carries `channel: "editkraft"` and `v: 1`.
 | Message | Direction | Payload | Meaning |
 | --- | --- | --- | --- |
 | `ek:git-hello` | Studio → site | — | Handshake. |
-| `ek:git-ready` | site → Studio | `pathname`, `annotated` | Bridge active; `annotated` = number of `[data-ek-loc]` elements. Sent once per hello, and once per page load after a reload. |
+| `ek:git-ready` | site → Studio | `pathname`, `annotated` | Bridge active; `annotated` = number of `[data-ek-loc]` elements. Sent exactly once per page load as the answer to the first hello; again only after the pathname changed. |
 | `ek:git-navigated` | site → Studio | `pathname` | Client-side route change inside the iframe. |
 | `ek:git-text-edit` | site → Studio | `editId`, `loc`, `pathname`, `oldText`, `newText`, `tag`, `occurrence?`, `context?` | A text was changed inline. |
+| `ek:git-rich-edit` | site → Studio | `editId`, `loc`, `pathname`, `oldHtml`, `newHtml`, `oldText`, `newText`, `tag`, `occurrence?`, `context?` | A formatted block was changed. |
 | `ek:git-image-pick` | site → Studio | `editId`, `loc`, `pathname`, `src`, `alt` | An image was clicked; the Studio opens its picker. |
 | `ek:git-image-set` | Studio → site | `editId`, `src` | Swap the displayed image locally. |
-| `ek:git-revert` | Studio → site | `editId` | Undo that edit locally (old text / old image). |
+| `ek:git-revert` | Studio → site | `editId` | Undo that edit locally (old text / old formatted text / old image). |
 
 Field notes:
 
@@ -232,6 +283,20 @@ Field notes:
 - `occurrence` and `context` describe the **original** page: elements with
   unsaved local edits count with their original text; rich and mixed elements
   are not counted.
+
+`ek:git-rich-edit`:
+
+- `oldHtml` is the block's `innerHTML` as it stood before the edit. For the
+  first edit of a block that is exactly the markup the server delivered
+  (captured before any DOM change) — match it against the source string. For
+  a further edit of the same block it is the `newHtml` of the previous edit.
+- `newHtml` is the canonical serialisation and always passes
+  `sanitizeRichHtml`. Validate it again on the server; never trust the client.
+- `oldText` / `newText` are the rendered texts with whitespace collapsed.
+- `occurrence: { index, total }` counts `data-ek-rich` blocks on the page with
+  the same original `innerHTML`.
+- `context: { before, after }` is the original text of the previous and next
+  annotated simple-text element around the block.
 
 The site never sends file contents, cookies, form values or anything outside
 these fields.
@@ -301,7 +366,8 @@ is rendered in the *root* layout, so it is present on every route.
 **A text is not editable.**
 Check, in this order: is it rendered by a host element (not passed as a prop to
 a component)? Does the element contain other elements (then edit the inner
-ones)? Is it marked `data-ek-mixed` (assembled) or `data-ek-rich` (formatted)?
+ones)? Is it marked `data-ek-mixed` (assembled)? Is it `data-ek-rich`
+(formatted) with markup outside the [allowlist](#formatted-text)?
 Does it come from a CMS/API at runtime?
 
 **Paths in `data-ek-loc` do not match the repository.**
