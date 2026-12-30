@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withEditkraftSource } from "./next";
+import { isEditkraftSourceEnabled, withEditkraftSource } from "./next";
 import loader from "./loader";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -7,6 +7,7 @@ afterEach(() => vi.unstubAllEnvs());
 describe("withEditkraftSource", () => {
   it("gibt die Config ohne EDITKRAFT_SOURCE=1 unverändert (identisch) zurück", () => {
     vi.stubEnv("EDITKRAFT_SOURCE", "");
+    vi.stubEnv("VERCEL_ENV", "");
     const config = { reactStrictMode: true };
     expect(withEditkraftSource(config)).toBe(config);
   });
@@ -34,6 +35,50 @@ describe("withEditkraftSource", () => {
     expect(userWebpack).toHaveBeenCalledOnce();
     expect(out.module.rules).toHaveLength(2);
     expect(out.module.rules[1]).toMatchObject({ enforce: "pre", exclude: /node_modules/ });
+  });
+});
+
+describe("Aktivierungsmatrix", () => {
+  // [EDITKRAFT_SOURCE, VERCEL_ENV, erwartet aktiv]
+  const matrix: [string | undefined, string | undefined, boolean][] = [
+    [undefined, undefined, false],
+    [undefined, "development", false],
+    [undefined, "preview", true],
+    [undefined, "production", false],
+    ["", "preview", true],
+    ["", "production", false],
+    ["1", undefined, true],
+    ["1", "development", true],
+    ["1", "preview", true],
+    ["1", "production", true],
+    ["0", undefined, false],
+    ["0", "preview", false],
+    ["0", "production", false],
+    // Unbekannte Werte sind weder Opt-in noch Opt-out: es entscheidet VERCEL_ENV.
+    ["true", "production", false],
+    ["true", "preview", true],
+    ["false", undefined, false],
+  ];
+
+  it.each(matrix)("EDITKRAFT_SOURCE=%s, VERCEL_ENV=%s → %s", (flag, vercelEnv, expected) => {
+    expect(isEditkraftSourceEnabled({ EDITKRAFT_SOURCE: flag, VERCEL_ENV: vercelEnv })).toBe(expected);
+
+    // Dieselbe Entscheidung über process.env im Wrapper.
+    vi.stubEnv("EDITKRAFT_SOURCE", flag);
+    vi.stubEnv("VERCEL_ENV", vercelEnv);
+    const config = { reactStrictMode: true };
+    const result = withEditkraftSource(config, { root: "/repo" });
+    expect(result !== config).toBe(expected);
+  });
+
+  it("options.enabled schlägt jede ENV-Kombination", () => {
+    const config = {};
+    vi.stubEnv("EDITKRAFT_SOURCE", "1");
+    vi.stubEnv("VERCEL_ENV", "preview");
+    expect(withEditkraftSource(config, { enabled: false })).toBe(config);
+    vi.stubEnv("EDITKRAFT_SOURCE", "0");
+    vi.stubEnv("VERCEL_ENV", "production");
+    expect(withEditkraftSource(config, { enabled: true })).not.toBe(config);
   });
 });
 

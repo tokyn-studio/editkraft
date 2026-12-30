@@ -15,8 +15,24 @@ export interface EditkraftSourceOptions {
    * zum Git-Tree und geteilte Workspace-Pakete werden mit annotiert.
    */
   root?: string;
-  /** Überschreibt die ENV-Steuerung (Default: `EDITKRAFT_SOURCE === "1"`). */
+  /** Überschreibt die ENV-Steuerung (siehe `isEditkraftSourceEnabled`). */
   enabled?: boolean;
+}
+
+/**
+ * ENV-Steuerung der Annotation (ohne `options.enabled`):
+ *  1. `EDITKRAFT_SOURCE=1` → an (explizit, auch auf Production);
+ *  2. `EDITKRAFT_SOURCE=0` → aus (explizites Opt-out, auch auf Vercel-Previews);
+ *  3. sonst: an genau dann, wenn `VERCEL_ENV === "preview"` (setzt Vercel auf
+ *     Preview-Deployments) – nie auf `production`, nie lokal/`development`.
+ */
+export function isEditkraftSourceEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const flag = env.EDITKRAFT_SOURCE?.trim();
+  if (flag === "1") return true;
+  if (flag === "0") return false;
+  return env.VERCEL_ENV === "preview";
 }
 
 type AnyRecord = Record<string, unknown>;
@@ -96,15 +112,16 @@ function apply<T extends object>(nextConfig: T, root: string): T {
 
 /**
  * Next-Config-Wrapper für den Git-Modus: registriert den Annotations-Loader für
- * Turbopack und webpack. Nur aktiv, wenn `EDITKRAFT_SOURCE=1` gesetzt ist
- * (Preview-/Draft-Builds) – sonst kommt die Config unverändert zurück und das
+ * Turbopack und webpack. Aktiv auf Vercel-Preview-Deployments
+ * (`VERCEL_ENV=preview`) oder mit `EDITKRAFT_SOURCE=1`; `EDITKRAFT_SOURCE=0`
+ * schaltet ab. Sonst kommt die Config unverändert zurück und das
  * Produktions-HTML bleibt exakt wie zuvor.
  */
 export function withEditkraftSource<T extends object>(
   nextConfig: T = {} as T,
   options: EditkraftSourceOptions = {},
 ): T {
-  const enabled = options.enabled ?? process.env.EDITKRAFT_SOURCE === "1";
+  const enabled = options.enabled ?? isEditkraftSourceEnabled();
   if (!enabled) return nextConfig;
   const root = path.resolve(options.root ?? process.cwd());
 
