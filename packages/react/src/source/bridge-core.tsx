@@ -1,0 +1,1379 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import {
+  createMessage,
+  isAllowedOrigin,
+  isSafeRichHref,
+  parseMessage,
+  sanitizeRichHtml,
+  type EkMessage,
+} from "@editkraft/schema";
+import { canHoldBlocks, normalizeRich, richConforms, serializeRich } from "./rich";
+
+/**
+ * Framework-neutraler Kern der Preview-Bridge für den Git-Modus. Gegenstück zur
+ * Build-Annotation (`@editkraft/react/source/next` bzw. `…/source/vite`): macht `[data-ek-loc]`-Texte und Bilder im
+ * Studio-iframe anklick- und editierbar und meldet Änderungen per postMessage.
+ *
+ * Bewusst getrennt von `preview.tsx` (Block-/Supabase-Modus) und ohne React-State:
+ * die Bridge arbeitet rein auf dem gerenderten DOM der Kundenseite.
+ *
+ * Diese Datei importiert nichts aus `next/*`. Die Einstiege liegen daneben:
+ * `bridge.tsx` (Next: `usePathname`, `/_next/image`) und `client.tsx`
+ * (routerunabhängig: History-API).
+ */
+
+const LOC_ATTR = "data-ek-loc";
+// Container mit dangerouslySetInnerHTML (formatierter Text): editierbar, solange der
+// Inhalt nur aus Allowlist-Markup besteht (siehe `rich.ts`), sonst nur Hinweis.
+const RICH_ATTR = "data-ek-rich";
+// Text aus mehreren Quellen (`© {year} {name}`): im Quelltext nicht als ein Literal
+// auffindbar – sichtbar, aber nicht inline editierbar.
+const MIXED_ATTR = "data-ek-mixed";
+const CONTEXT_MAX = 80;
+const REGISTRY_KEY = "__editkraftGitBridge";
+const HOVER_ATTR = "data-ek-git-hover";
+const EDITING_ATTR = "data-ek-git-editing";
+const UI_ATTR = "data-ek-git-ui";
+const SESSION_KEY = "editkraft:git-studio-origin";
+// Vom Studio als "nicht im Quelltext auffindbar" gemeldet (ek:git-mark-unresolvable);
+// der Wert ist der gemeldete Grund.
+const UNRESOLVABLE_ATTR = "data-ek-git-unresolvable";
+const ACCENT = "#2563eb";
+
+// Elemente, in denen ein Klick eine eigene Aktion auslöst (Navigation, Submit …).
+const INTERACTIVE = "a[href],button,summary,label,[role='button'],[role='link']";
+// Nie als Text editierbar, auch wenn annotiert.
+const NON_TEXT_TAGS = new Set(["OPTION", "TEXTAREA", "SELECT", "SCRIPT", "STYLE", "TITLE"]);
+
+export interface EditkraftSourceBridgeProps {
+  /** Erlaubte Studio-Origins (exakt, z. B. "https://studio.editkraft.com"). */
+  studioOrigins: string | string[];
+}
+
+/** `via` = das tatsächlich getroffene Element (z. B. ein Link IM formatierten Text). */
+type Hit = {
+  el: HTMLElement;
+  kind: "text" | "image" | "rich" | "rich-locked" | "mixed" | "unresolvable";
+  via: Element;
+};
+
+type SavedNode = { node: ChildNode; data: string | null };
+
+type EditRecord =
+  | { kind: "text"; el: HTMLElement; nodes: SavedNode[]; original: string }
+  | {
+      kind: "image";
+      el: HTMLImageElement;
+      src: string | null;
+      srcset: string | null;
+      sizes: string | null;
+    }
+  // `saved` = Klone des Inhalts vor diesem Edit, `oldHtml` = dessen Markup.
+  | { kind: "rich"; el: HTMLElement; saved: Node[]; oldHtml: string };
+
+type RichEditing = {
+  el: HTMLElement;
+  saved: Node[];
+  oldHtml: string;
+  canonicalOld: string;
+  oldText: string;
+  paragraphs: boolean;
+  blocks: boolean;
+  keepB: boolean;
+  keepI: boolean;
+  keepNbsp: boolean;
+  original: WeakSet<Node>;
+  dirty: boolean;
+  occurrence: { index: number; total: number };
+  context: { before: string | null; after: string | null };
+};
+
+// Fallback, falls getComputedStyle keinen display-Wert liefert (losgelöste Knoten).
+const BLOCK_TAGS = new Set([
+  "ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "DD", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION",
+  "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN",
+  "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "TBODY", "TD", "TFOOT", "TH", "THEAD", "TR", "UL",
+]);
+
+/** Erzeugt das Element im gerenderten Text einen Umbruch (Block) – oder fließt es
+ *  wie `<span>`/`inline-block` ohne Trenner im Text mit? */
+function breaksText(el: Element): boolean {
+  let display = "";
+  try {
+    display = window.getComputedStyle(el).display;
+  } catch {
+    // ohne Styles entscheidet der Tag-Name
+  }
+  if (!display) return BLOCK_TAGS.has(el.tagName);
+  return !(display.startsWith("inline") || display === "contents" || display === "ruby");
+}
+
+/** Gerenderter Text eines Elements: `<br>` und Block-Grenzen zählen als Leerraum,
+ *  Whitespace wird zu einzelnen Leerzeichen zusammengezogen (innerText gibt es in
+ *  jsdom nicht, und der Vergleich im Studio läuft ohnehin whitespace-normalisiert).
+ *  Inline-Elemente (auch `inline-block`) fügen KEINEN Leerraum ein: sonst würde aus
+ *  pro Buchstabe verpackten `<span>`s "H a l l o". */
+function renderedText(el: Node): string {
+  let out = "";
+  const visit = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) out += (node as Text).data;
+    else if (node.nodeType === Node.ELEMENT_NODE) {
+      if ((node as Element).tagName === "BR") out += " ";
+      else {
+        const sep = breaksText(node as Element) ? " " : "";
+        out += sep;
+        node.childNodes.forEach(visit);
+        out += sep;
+      }
+    }
+  };
+  el.childNodes.forEach(visit);
+  return out.replace(/\s+/g, " ").trim();
+}
+
+/** "Simple text": nur Textknoten und `<br>`, mit sichtbarem Text. */
+function isSimpleText(el: HTMLElement): boolean {
+  if (NON_TEXT_TAGS.has(el.tagName)) return false;
+  let hasText = false;
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      if ((child as Text).data.trim() !== "") hasText = true;
+    } else if (child.nodeType === Node.ELEMENT_NODE) {
+      if ((child as Element).tagName !== "BR") return false;
+    }
+  }
+  return hasText;
+}
+
+type Disambiguation = {
+  occurrence: { index: number; total: number };
+  context: { before: string | null; after: string | null };
+};
+
+/** Alle annotierten "simple text"-Elemente der Seite in Dokumentreihenfolge. */
+function simpleTextElements(originals: ReadonlyMap<HTMLElement, string>): HTMLElement[] {
+  // Lokal geleerte Elemente fallen aus isSimpleText heraus, gehören im Original aber dazu.
+  return Array.from(document.querySelectorAll<HTMLElement>(`[${LOC_ATTR}]`)).filter(
+    (other) =>
+      !other.hasAttribute(RICH_ATTR) &&
+      !other.hasAttribute(MIXED_ATTR) &&
+      !other.closest(`[${UI_ATTR}]`) &&
+      !other.closest(`[${RICH_ATTR}]`) &&
+      (originals.has(other) || isSimpleText(other)),
+  );
+}
+
+/** Originaltext des vorherigen / nächsten "simple text"-Elements um einen
+ *  formatierten Block herum (der selbst nicht in der Liste steht). */
+function richContext(
+  el: HTMLElement,
+  originals: ReadonlyMap<HTMLElement, string>,
+): { before: string | null; after: string | null } {
+  let before: HTMLElement | undefined;
+  let after: HTMLElement | undefined;
+  for (const other of simpleTextElements(originals)) {
+    if (other.contains(el) || el.contains(other)) continue;
+    const position = el.compareDocumentPosition(other);
+    if (position & Node.DOCUMENT_POSITION_PRECEDING) before = other;
+    else if (position & Node.DOCUMENT_POSITION_FOLLOWING) {
+      after = other;
+      break;
+    }
+  }
+  const text = (other: HTMLElement | undefined) =>
+    other ? (originals.get(other) ?? renderedText(other)).slice(0, CONTEXT_MAX) : null;
+  return { before: text(before), after: text(after) };
+}
+
+/** Position des Elements unter gleichlautenden Texten plus Nachbartexte. Muss
+ *  VOR der Textänderung laufen – danach passt der Originaltext nicht mehr.
+ *  `originals` liefert für lokal bereits geänderte Elemente den ORIGINALtext:
+ *  occurrence/context beschreiben die Seite, wie sie im Quelltext steht, nicht
+ *  die ungespeicherten Edits der Nachbarn. */
+function disambiguate(
+  el: HTMLElement,
+  oldText: string,
+  originals: ReadonlyMap<HTMLElement, string>,
+): Disambiguation {
+  const all = simpleTextElements(originals);
+  const originalText = (other: HTMLElement) => originals.get(other) ?? renderedText(other);
+  const same = all.filter((other) => other === el || originalText(other) === oldText);
+  // Vorfahren/Nachfahren des Elements zählen nicht als Nachbarn.
+  const related = (other: HTMLElement) => other !== el && (other.contains(el) || el.contains(other));
+  const neighbours = all.filter((other) => !related(other));
+  const at = neighbours.indexOf(el);
+  const text = (other: HTMLElement | undefined) =>
+    other ? originalText(other).slice(0, CONTEXT_MAX) : null;
+  return {
+    occurrence: { index: Math.max(0, same.indexOf(el)), total: Math.max(1, same.length) },
+    context: {
+      before: at > 0 ? text(neighbours[at - 1]) : null,
+      after: at >= 0 ? text(neighbours[at + 1]) : null,
+    },
+  };
+}
+
+function snapshot(el: HTMLElement): SavedNode[] {
+  return Array.from(el.childNodes).map((node) => ({
+    node,
+    data: node.nodeType === Node.TEXT_NODE ? (node as Text).data : null,
+  }));
+}
+
+/** Stellt die ORIGINAL-Knoten wieder her (kein innerHTML): React hält Referenzen
+ *  auf seine Textknoten und könnte ersetzte Knoten nicht mehr aktualisieren. */
+function restore(el: HTMLElement, nodes: SavedNode[]): void {
+  for (const { node, data } of nodes) {
+    if (data !== null) (node as Text).data = data;
+  }
+  el.replaceChildren(...nodes.map((saved) => saved.node));
+}
+
+/**
+ * Führt ein gerendertes `src` auf den Wert zurück, der am ehesten im Quelltext
+ * steht (z. B. Optimizer-URL → Original-URL). `null`/`undefined` = unverändert.
+ */
+export type UnwrapImageSrc = (src: string, img: HTMLImageElement) => string | null | undefined;
+
+/**
+ * Meldet der Bridge Routenwechsel: `notify` nach jeder möglichen Pfadänderung
+ * aufrufen; die Rückgabe räumt wieder auf. Wird erst nach dem Handshake
+ * gestartet – für normale Besucher läuft nichts davon.
+ */
+export type WatchNavigation = (notify: () => void) => () => void;
+
+export interface BridgeOptions {
+  unwrapImageSrc?: UnwrapImageSrc | undefined;
+  watchNavigation?: WatchNavigation | undefined;
+}
+
+function newEditId(): string {
+  // randomUUID existiert nur im Secure Context (Preview über http://-LAN sonst nicht).
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `ek-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function setAttr(el: Element, name: string, value: string | null): void {
+  if (value === null) el.removeAttribute(name);
+  else el.setAttribute(name, value);
+}
+
+// --- Toolbar für formatierten Text -----------------------------------------------
+
+type RichCommand = "bold" | "italic" | "link" | "list" | "clear";
+
+interface RichToolbar {
+  show(el: HTMLElement, options: { list: boolean }): void;
+  hide(): void;
+  place(el: HTMLElement): void;
+  state(active: { bold: boolean; italic: boolean }): void;
+  contains(target: EventTarget | null): boolean;
+  destroy(): void;
+}
+
+/** `document.execCommand` – pragmatischer Weg für Formatierung; fehlt z. B. in jsdom. */
+function exec(command: string, value?: string): boolean {
+  try {
+    return typeof document.execCommand === "function" && document.execCommand(command, false, value);
+  } catch {
+    return false;
+  }
+}
+
+function queryState(command: string): boolean {
+  try {
+    return typeof document.queryCommandState === "function" && document.queryCommandState(command);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Kleine schwebende Leiste über dem editierten Block: Bold, Italic, Link (mit
+ * eigenem URL-Feld statt `window.prompt`), Liste, Formatierung entfernen, Done.
+ * Buttons nehmen dem Block den Fokus nicht weg (mousedown wird unterdrückt),
+ * damit die Textauswahl erhalten bleibt.
+ */
+function createRichToolbar(handlers: {
+  /** Führt die Aktion aus; ein String ist eine Fehlermeldung (Link). */
+  command: (command: RichCommand, value?: string) => string | null;
+  done: () => void;
+  /** Fokus verlässt die Toolbar (`to` = neues Ziel). */
+  leave: (to: EventTarget | null) => void;
+}): RichToolbar {
+  const BUTTON =
+    "margin:0;padding:0 8px;min-width:28px;height:28px;border:0;border-radius:4px;background:transparent;" +
+    "color:#111827;font:500 13px/28px system-ui,sans-serif;cursor:pointer;white-space:nowrap";
+  const root = document.createElement("div");
+  root.setAttribute(UI_ATTR, "");
+  root.setAttribute("role", "toolbar");
+  root.setAttribute("aria-label", "Text formatting");
+  root.style.cssText =
+    "display:none;position:fixed;z-index:2147483647;box-sizing:border-box;max-width:calc(100vw - 8px);" +
+    "padding:4px;border:1px solid #d1d5db;border-radius:8px;background:#fff;color:#111827;" +
+    "box-shadow:0 4px 16px rgba(0,0,0,.16);font:500 13px/28px system-ui,sans-serif;text-align:left";
+
+  const row = document.createElement("div");
+  row.style.cssText = "display:flex;align-items:center;gap:2px";
+  const button = (label: string, title: string, command: string, extra = "") => {
+    const el = document.createElement("button");
+    el.type = "button";
+    el.textContent = label;
+    el.title = title;
+    el.setAttribute("aria-label", title);
+    el.setAttribute("data-ek-git-command", command);
+    el.style.cssText = BUTTON + extra;
+    return el;
+  };
+  const bold = button("B", "Bold", "bold", ";font-weight:700");
+  const italic = button("I", "Italic", "italic", ";font-style:italic");
+  const link = button("Link", "Link", "link");
+  const list = button("• List", "Bulleted list", "list");
+  const clear = button("Clear", "Clear formatting", "clear");
+  const done = button("Done", "Done", "done", `;margin-left:6px;background:${ACCENT};color:#fff`);
+  row.append(bold, italic, link, list, clear, done);
+
+  // Link-Zeile: eigenes Eingabefeld, kein window.prompt (im iframe oft blockiert).
+  const form = document.createElement("form");
+  form.noValidate = true;
+  form.style.cssText = "display:none;align-items:center;gap:4px;margin:4px 0 0";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.inputMode = "url";
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.placeholder = "https://…  (leave empty to remove the link)";
+  input.setAttribute("aria-label", "Link URL");
+  input.style.cssText =
+    "flex:1;min-width:220px;height:28px;box-sizing:border-box;margin:0;padding:0 8px;border:1px solid #d1d5db;" +
+    "border-radius:4px;background:#fff;color:#111827;font:400 13px/26px system-ui,sans-serif";
+  const apply = button("Apply", "Apply link", "link-apply", `;background:${ACCENT};color:#fff`);
+  apply.type = "submit";
+  const cancel = button("Cancel", "Cancel link", "link-cancel");
+  form.append(input, apply, cancel);
+  const error = document.createElement("div");
+  error.setAttribute("role", "alert");
+  error.style.cssText = "display:none;padding:2px 4px 0;color:#b91c1c;font:400 12px/18px system-ui,sans-serif";
+  root.append(row, form, error);
+  document.body.appendChild(root);
+
+  // Auswahl im Block, solange das Link-Feld den Fokus hat.
+  let savedRange: Range | null = null;
+  let target: HTMLElement | null = null;
+
+  const setError = (message: string | null) => {
+    error.textContent = message ?? "";
+    error.style.display = message ? "block" : "none";
+    if (target) api.place(target);
+  };
+
+  const restoreSelection = () => {
+    target?.focus();
+    if (!savedRange) return;
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(savedRange);
+  };
+
+  const closeLink = () => {
+    form.style.display = "none";
+    setError(null);
+    savedRange = null;
+  };
+
+  const openLink = () => {
+    const selection = window.getSelection();
+    savedRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0).cloneRange() : null;
+    // Steht der Cursor in einem Link, wird dessen Ziel bearbeitet.
+    let existing: Node | null = savedRange?.commonAncestorContainer ?? null;
+    while (existing && existing !== target && !(existing instanceof HTMLAnchorElement)) {
+      existing = existing.parentNode;
+    }
+    input.value = existing instanceof HTMLAnchorElement ? (existing.getAttribute("href") ?? "") : "";
+    setError(null);
+    form.style.display = "flex";
+    if (target) api.place(target);
+    input.focus();
+    input.select();
+  };
+
+  const submitLink = () => {
+    restoreSelection();
+    const message = handlers.command("link", input.value);
+    if (message) {
+      setError(message);
+      input.focus();
+      return;
+    }
+    closeLink();
+  };
+
+  const onMouseDown = (event: MouseEvent) => {
+    // Nur das Eingabefeld darf den Fokus (und damit die Auswahl) übernehmen.
+    if (event.target !== input) event.preventDefault();
+  };
+
+  const onClick = (event: MouseEvent) => {
+    const el = event.target instanceof Element ? event.target.closest("[data-ek-git-command]") : null;
+    const command = el?.getAttribute("data-ek-git-command");
+    if (!command || (el as HTMLButtonElement).disabled) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (command === "done") handlers.done();
+    else if (command === "link") {
+      if (form.style.display === "none") openLink();
+      else {
+        closeLink();
+        restoreSelection();
+      }
+    } else if (command === "link-apply") submitLink();
+    else if (command === "link-cancel") {
+      const range = savedRange;
+      closeLink();
+      savedRange = range;
+      restoreSelection();
+      savedRange = null;
+    } else handlers.command(command as RichCommand);
+  };
+
+  const onSubmit = (event: Event) => {
+    event.preventDefault();
+    submitLink();
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && form.style.display !== "none") {
+      event.preventDefault();
+      const range = savedRange;
+      closeLink();
+      savedRange = range;
+      restoreSelection();
+      savedRange = null;
+    }
+    event.stopPropagation();
+  };
+
+  const onFocusOut = (event: FocusEvent) => {
+    if (event.relatedTarget instanceof Node && root.contains(event.relatedTarget)) return;
+    handlers.leave(event.relatedTarget);
+  };
+
+  root.addEventListener("mousedown", onMouseDown);
+  root.addEventListener("click", onClick);
+  form.addEventListener("submit", onSubmit);
+  root.addEventListener("keydown", onKeyDown);
+  root.addEventListener("focusout", onFocusOut);
+
+  const api: RichToolbar = {
+    show(el, options) {
+      target = el;
+      closeLink();
+      list.disabled = !options.list;
+      list.style.opacity = options.list ? "1" : ".4";
+      list.style.cursor = options.list ? "pointer" : "default";
+      root.style.display = "block";
+      api.state({ bold: false, italic: false });
+      api.place(el);
+    },
+    hide() {
+      target = null;
+      closeLink();
+      root.style.display = "none";
+    },
+    place(el) {
+      if (root.style.display === "none") return;
+      const rect = el.getBoundingClientRect();
+      const height = root.offsetHeight || 38;
+      const width = root.offsetWidth || 320;
+      // Über dem Block; ohne Platz darunter – immer im sichtbaren Bereich.
+      let top = rect.top - height - 8;
+      if (top < 4) top = Math.min(rect.bottom + 8, window.innerHeight - height - 4);
+      const left = Math.min(Math.max(4, rect.left), Math.max(4, window.innerWidth - width - 4));
+      root.style.top = `${Math.max(4, top)}px`;
+      root.style.left = `${left}px`;
+    },
+    state(active) {
+      for (const [el, on] of [[bold, active.bold], [italic, active.italic]] as const) {
+        el.setAttribute("aria-pressed", String(on));
+        el.style.background = on ? "#e5e7eb" : "transparent";
+      }
+    },
+    contains(node) {
+      return node instanceof Node && root.contains(node);
+    },
+    destroy() {
+      root.removeEventListener("mousedown", onMouseDown);
+      root.removeEventListener("click", onClick);
+      form.removeEventListener("submit", onSubmit);
+      root.removeEventListener("keydown", onKeyDown);
+      root.removeEventListener("focusout", onFocusOut);
+      root.remove();
+    },
+  };
+  return api;
+}
+
+interface Bridge {
+  navigated(pathname: string): void;
+  destroy(): void;
+}
+
+/** Zustand pro Seiten-Load (überlebt Re-Mounts der Komponente, z. B. React
+ *  StrictMode): höchstens EINE aktive Bridge und höchstens EIN `ek:git-ready`
+ *  je Studio-Origin und Pfad. */
+type Registry = {
+  active: Bridge | null;
+  ready: { origin: string; pathname: string } | null;
+};
+
+function registry(): Registry {
+  const host = window as unknown as Record<string, Registry | undefined>;
+  return (host[REGISTRY_KEY] ??= { active: null, ready: null });
+}
+
+function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
+  const shared = registry();
+  // Idempotent: eine zweite Instanz (doppelt eingebundene Komponente, Re-Mount ohne
+  // Cleanup) ersetzt die erste, statt Listener zu verdoppeln.
+  shared.active?.destroy();
+  let destroyed = false;
+  const parent = window.parent;
+  let studioOrigin: string | null = null;
+  let lastPath = window.location.pathname;
+  const edits = new Map<string, EditRecord>();
+  // Normalisierter Originaltext jedes lokal geänderten Elements (vor dem ersten Edit).
+  const originals = new Map<HTMLElement, string>();
+  let editing: ({ el: HTMLElement; nodes: SavedNode[]; oldText: string } & Disambiguation) | null = null;
+  // Formatierter Text: laufende Sitzung, Original-Markup (erster Edit) und das
+  // zuletzt gemeldete Markup je Element, plus Cache der Konformitätsprüfung.
+  let rich: RichEditing | null = null;
+  const richOriginals = new Map<HTMLElement, string>();
+  const richCurrent = new Map<HTMLElement, string>();
+  const richOk = new WeakMap<HTMLElement, boolean>();
+  let toolbar: RichToolbar | null = null;
+  let hovered: HTMLElement | null = null;
+  let styleEl: HTMLStyleElement | null = null;
+  let pill: HTMLButtonElement | null = null;
+  let pillTarget: Hit | null = null;
+  let pillTimer: ReturnType<typeof setTimeout> | null = null;
+  let stopWatching: (() => void) | null = null;
+  // Vom Studio als nicht auflösbar gemeldet. Zusätzlich zum Element selbst merken
+  // wir Position + Originalinhalt: rendert React das Element neu (Routenwechsel
+  // und zurück), bleibt der Hinweis für den Rest der Sitzung bestehen.
+  const unresolvableKeys = new Map<string, string>();
+
+  /** `src`, wie es am ehesten im Quelltext steht (siehe `UnwrapImageSrc`). */
+  const sourceSrc = (img: HTMLImageElement): string => {
+    const raw = img.getAttribute("src") ?? "";
+    try {
+      return options.unwrapImageSrc?.(raw, img) || raw;
+    } catch {
+      return raw; // fehlerhafte Fremdfunktion: Attributwert unverändert melden
+    }
+  };
+
+  const unresolvableKey = (el: HTMLElement, content: string) =>
+    `${el.getAttribute(LOC_ATTR) ?? ""}\n${el.tagName}\n${content}`;
+
+  /** Aktueller (unbearbeiteter) Inhalt, wie er für den Schlüssel zählt. */
+  const contentOf = (el: HTMLElement): string =>
+    el instanceof HTMLImageElement
+      ? sourceSrc(el)
+      : el.hasAttribute(RICH_ATTR)
+        ? el.innerHTML
+        : renderedText(el);
+
+  const isUnresolvable = (el: HTMLElement): boolean => {
+    if (el.hasAttribute(UNRESOLVABLE_ATTR)) return true;
+    if (unresolvableKeys.size === 0) return false;
+    const reason = unresolvableKeys.get(unresolvableKey(el, contentOf(el)));
+    if (reason === undefined) return false;
+    el.setAttribute(UNRESOLVABLE_ATTR, reason);
+    return true;
+  };
+
+  const post = (message: EkMessage) => {
+    if (studioOrigin) parent.postMessage(message, studioOrigin);
+  };
+
+  // --- Treffer-Ermittlung ---------------------------------------------------
+
+  const classify = (target: EventTarget | null): Hit | null => {
+    if (!(target instanceof Element)) return null;
+    if (target.closest(`[${UI_ATTR}]`)) return null;
+    const el = target.closest(`[${LOC_ATTR}]`);
+    // Bilder IM formatierten Text gehören zum Block (der damit gesperrt ist).
+    if (target instanceof HTMLImageElement && !(el !== target && el?.hasAttribute(RICH_ATTR))) {
+      if (!target.getAttribute("src")) return null;
+      return { el: target, kind: isUnresolvable(target) ? "unresolvable" : "image", via: target };
+    }
+    if (!(el instanceof HTMLElement)) return null;
+    if (el.hasAttribute(RICH_ATTR)) {
+      if (isUnresolvable(el)) return { el, kind: "unresolvable", via: target };
+      // Editierbar nur, wenn der Inhalt vollständig aus Allowlist-Markup besteht.
+      let ok = richOk.get(el);
+      if (ok === undefined) richOk.set(el, (ok = richConforms(el)));
+      return { el, kind: ok ? "rich" : "rich-locked", via: target };
+    }
+    if (!isSimpleText(el)) return null;
+    if (isUnresolvable(el)) return { el, kind: "unresolvable", via: target };
+    // Zusammengesetzter Text: im Quelltext nicht eindeutig auffindbar.
+    return { el, kind: el.hasAttribute(MIXED_ATTR) ? "mixed" : "text", via: target };
+  };
+
+  // Formatierter Text: auch ein Link IM Text zählt (er soll weiter navigieren).
+  const isInteractive = (hit: Hit) =>
+    (hit.kind === "rich" ? hit.via : hit.el).closest(INTERACTIVE) !== null;
+  // Nur Hinweis, keine Aktion.
+  const isNotice = (hit: Hit) =>
+    hit.kind === "rich-locked" || hit.kind === "mixed" || hit.kind === "unresolvable";
+
+  // --- Hover + "Edit"-Pill ----------------------------------------------------
+
+  const setHover = (hit: Hit | null) => {
+    if (hovered && hovered !== hit?.el) hovered.removeAttribute(HOVER_ATTR);
+    hovered = hit?.el ?? null;
+    if (hit) {
+      const plain = hit.kind === "text" || hit.kind === "image";
+      hit.el.setAttribute(HOVER_ATTR, plain && isInteractive(hit) ? "link" : hit.kind);
+    }
+  };
+
+  const hidePill = () => {
+    if (pillTimer) clearTimeout(pillTimer);
+    pillTimer = null;
+    pillTarget = null;
+    if (pill) pill.style.display = "none";
+  };
+
+  // Texte/Bilder in Links und Buttons: ein Klick soll weiter navigieren. Zum
+  // Bearbeiten erscheint stattdessen eine kleine Pill über dem Element
+  // (alternativ Alt-Klick).
+  const showPill = (hit: Hit) => {
+    if (!pill) return;
+    if (pillTimer) clearTimeout(pillTimer);
+    pillTimer = null;
+    pillTarget = hit;
+    const rect = hit.el.getBoundingClientRect();
+    pill.textContent =
+      hit.kind === "rich"
+        ? "Edit formatted text"
+        : hit.kind === "rich-locked"
+          ? "This formatted block uses elements that can't be edited here yet"
+          : hit.kind === "mixed"
+          ? "This text is assembled from several parts and can't be edited here"
+          : hit.kind === "unresolvable"
+            ? hit.el instanceof HTMLImageElement
+              ? "This image is managed elsewhere and can't be changed here"
+              : "This text is managed elsewhere and can't be changed here"
+          : hit.kind === "text"
+            ? "Edit text"
+            : "Change image";
+    // Die Hinweise (gesperrt / zusammengesetzt / woanders gepflegt) sind keine Aktion.
+    pill.style.cursor = isNotice(hit) ? "default" : "pointer";
+    // Ein Hinweis darf Klicks auf das, was er überdeckt (z. B. die Listenzeile
+    // darüber), nicht abfangen.
+    pill.style.pointerEvents = isNotice(hit) ? "none" : "auto";
+    pill.style.display = "block";
+    // Über dem Element; ohne Platz darüber (Navigation am oberen Rand) darunter –
+    // die Pill darf das Element selbst nie überdecken, sonst fängt sie dessen Klick ab.
+    const above = rect.top >= 24;
+    pill.style.top = `${above ? rect.top - 24 : Math.max(0, rect.bottom)}px`;
+    pill.style.borderRadius = above ? "4px 4px 0 0" : "0 0 4px 4px";
+    pill.style.left = `${Math.max(0, rect.left)}px`;
+  };
+
+  const onMouseOver = (event: MouseEvent) => {
+    if (editing || rich) return;
+    const target = event.target;
+    if (pill && target instanceof Node && pill.contains(target)) {
+      if (pillTimer) clearTimeout(pillTimer);
+      pillTimer = null;
+      return;
+    }
+    const hit = classify(target);
+    setHover(hit);
+    if (hit && (isNotice(hit) || hit.kind === "rich" || isInteractive(hit))) showPill(hit);
+    else if (pillTarget && !pillTimer) pillTimer = setTimeout(hidePill, 300);
+  };
+
+  const onScroll = () => {
+    hidePill();
+    if (rich) toolbar?.place(rich.el);
+  };
+
+  // --- Text-Edit -------------------------------------------------------------
+
+  const finishEdit = (commit: boolean) => {
+    const current = editing;
+    if (!current) return;
+    editing = null; // zuerst: blur() unten feuert sonst rekursiv
+    const { el, nodes, oldText, occurrence, context } = current;
+    el.removeEventListener("keydown", onEditKeyDown);
+    el.removeEventListener("blur", onEditBlur);
+    el.removeEventListener("paste", onEditPaste);
+    el.removeAttribute("contenteditable");
+    el.removeAttribute(EDITING_ATTR);
+    const newText = renderedText(el);
+    if (!commit || newText === oldText) {
+      restore(el, nodes);
+    } else {
+      const editId = newEditId();
+      edits.set(editId, { kind: "text", el, nodes, original: oldText });
+      // Erster Edit dieses Elements: oldText ist der Text aus dem Quelltext.
+      if (!originals.has(el)) originals.set(el, oldText);
+      post(
+        createMessage("ek:git-text-edit", {
+          editId,
+          loc: el.getAttribute(LOC_ATTR),
+          pathname: window.location.pathname,
+          oldText,
+          newText,
+          tag: el.tagName.toLowerCase(),
+          occurrence,
+          context,
+        }),
+      );
+    }
+    if (document.activeElement === el) el.blur();
+  };
+
+  function onEditKeyDown(event: KeyboardEvent) {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      finishEdit(true);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      finishEdit(false);
+    }
+    // Tastatur-Shortcuts der Seite (z. B. "/" für Suche) nicht auslösen.
+    event.stopPropagation();
+  }
+
+  function onEditBlur() {
+    finishEdit(true);
+  }
+
+  // Fallback für Browser ohne contenteditable="plaintext-only": nur Text einfügen.
+  function onEditPaste(event: ClipboardEvent) {
+    const text = event.clipboardData?.getData("text/plain");
+    if (text === undefined) return;
+    event.preventDefault();
+    document.execCommand?.("insertText", false, text.replace(/\s+/g, " "));
+  }
+
+  const startEdit = (el: HTMLElement) => {
+    if (editing) finishEdit(true);
+    if (rich) finishRich(true);
+    setHover(null);
+    hidePill();
+    const oldText = renderedText(el);
+    // Position/Nachbarn jetzt bestimmen – nach dem Tippen stimmt der Text nicht mehr.
+    // Wurde das Element schon einmal geändert, zählt für die Position sein Original.
+    editing = {
+      el,
+      nodes: snapshot(el),
+      oldText,
+      ...disambiguate(el, originals.get(el) ?? oldText, originals),
+    };
+    el.setAttribute("contenteditable", "plaintext-only");
+    // Ältere Browser kennen "plaintext-only" nicht → normales contenteditable.
+    if (el.isContentEditable === false) el.setAttribute("contenteditable", "true");
+    el.setAttribute(EDITING_ATTR, "");
+    el.addEventListener("keydown", onEditKeyDown);
+    el.addEventListener("blur", onEditBlur);
+    el.addEventListener("paste", onEditPaste);
+    el.focus();
+
+    // Gesamten Inhalt markieren: Tippen ersetzt den Text, statt ihn an der
+    // Cursorposition einzufügen. Ein weiterer Klick setzt den Cursor wie gewohnt.
+    try {
+      const selection = window.getSelection();
+      if (selection) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+    } catch {
+      // ohne Selection-API bleibt der Cursor am Anfang
+    }
+  };
+
+  // --- Formatierter Text (data-ek-rich) ----------------------------------------
+
+  const richSelection = (): Range | null => {
+    const selection = window.getSelection();
+    if (!rich || !selection || selection.rangeCount === 0) return null;
+    const range = selection.getRangeAt(0);
+    return rich.el.contains(range.commonAncestorContainer) ? range : null;
+  };
+
+  const selectRange = (range: Range) => {
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  };
+
+  /** Nächster Vorfahre mit diesem Tag INNERHALB des editierten Blocks. */
+  const enclosing = (node: Node | null, tag: string): HTMLElement | null => {
+    for (let at = node; at && rich && at !== rich.el; at = at.parentNode) {
+      if (at.nodeType === Node.ELEMENT_NODE && (at as Element).localName === tag) return at as HTMLElement;
+    }
+    return null;
+  };
+
+  /** Fallback ohne execCommand: Auswahl in ein Element packen. */
+  const wrapSelection = (tag: string, href?: string): boolean => {
+    const range = richSelection();
+    if (!range || range.collapsed) return false;
+    const wrapper = document.createElement(tag);
+    if (href !== undefined) wrapper.setAttribute("href", href);
+    wrapper.appendChild(range.extractContents());
+    range.insertNode(wrapper);
+    const inner = document.createRange();
+    inner.selectNodeContents(wrapper);
+    selectRange(inner);
+    return true;
+  };
+
+  const insertAtSelection = (node: Node): boolean => {
+    const range = richSelection();
+    if (!range) return false;
+    range.deleteContents();
+    range.insertNode(node);
+    const after = document.createRange();
+    after.setStartAfter(node);
+    after.collapse(true);
+    selectRange(after);
+    return true;
+  };
+
+  /** Toolbar-Aktionen. Liefert einen Fehlertext (nur beim Link) oder null. */
+  function richCommand(command: RichCommand, value?: string): string | null {
+    const current = rich;
+    if (!current) return null;
+    if (document.activeElement !== current.el) current.el.focus();
+    // Der Browser soll Tags schreiben, keine `style`-Attribute.
+    exec("styleWithCSS", "false");
+    if (command === "bold") {
+      if (!exec("bold")) wrapSelection(current.keepB ? "b" : "strong");
+    } else if (command === "italic") {
+      if (!exec("italic")) wrapSelection(current.keepI ? "i" : "em");
+    } else if (command === "list") {
+      if (!current.blocks) return null;
+      exec("insertUnorderedList");
+    } else if (command === "clear") {
+      exec("removeFormat");
+      exec("unlink");
+    } else if (command === "link") {
+      const range = richSelection();
+      const existing = range ? enclosing(range.commonAncestorContainer, "a") : null;
+      const href = (value ?? "").trim();
+      if (href === "") {
+        // Leeres Feld entfernt den Link.
+        if (existing) existing.replaceWith(...Array.from(existing.childNodes));
+        else exec("unlink");
+      } else if (!isSafeRichHref(href)) {
+        return "Use a link that starts with https://, mailto:, tel:, / or #";
+      } else if (existing) {
+        existing.setAttribute("href", href);
+      } else if (!range || range.collapsed) {
+        return "Select the text you want to link first";
+      } else if (!exec("createLink", href)) {
+        wrapSelection("a", href);
+      }
+    }
+    current.dirty = true;
+    toolbar?.place(current.el);
+    return null;
+  }
+
+  function restoreRich(el: HTMLElement, saved: Node[]) {
+    el.replaceChildren(...saved.map((node) => node.cloneNode(true)));
+  }
+
+  function finishRich(commit: boolean) {
+    const current = rich;
+    if (!current) return;
+    rich = null; // zuerst: blur() unten feuert sonst rekursiv
+    const { el, saved } = current;
+    el.removeEventListener("keydown", onRichKeyDown);
+    el.removeEventListener("blur", onRichBlur);
+    el.removeEventListener("paste", onRichPaste);
+    el.removeEventListener("drop", onRichDrop);
+    el.removeEventListener("input", onRichInput);
+    document.removeEventListener("selectionchange", onRichSelection);
+    el.removeAttribute("contenteditable");
+    el.removeAttribute(EDITING_ATTR);
+    toolbar?.hide();
+
+    let newHtml: string | null = null;
+    if (commit && current.dirty) {
+      // Was der Browser hinterlassen hat, wird durch saubere Knoten ersetzt und
+      // mit dem eigenen Serializer (nicht innerHTML) kanonisch ausgegeben.
+      el.replaceChildren(...normalizeRich(el, current));
+      const html = serializeRich(el);
+      // Dieselbe Prüfung wie im Studio: nur was sie besteht, wird gemeldet.
+      if (html !== current.canonicalOld && sanitizeRichHtml(html).ok) newHtml = html;
+    }
+    if (newHtml === null) {
+      // Unberührt bleiben die Originalknoten stehen; sonst zurück auf den Stand vor dem Edit.
+      if (current.dirty) restoreRich(el, saved);
+    } else {
+      const editId = newEditId();
+      edits.set(editId, { kind: "rich", el, saved, oldHtml: current.oldHtml });
+      if (!richOriginals.has(el)) richOriginals.set(el, current.oldHtml);
+      richCurrent.set(el, newHtml);
+      post(
+        createMessage("ek:git-rich-edit", {
+          editId,
+          loc: el.getAttribute(LOC_ATTR),
+          pathname: window.location.pathname,
+          oldHtml: current.oldHtml,
+          newHtml,
+          oldText: current.oldText,
+          newText: renderedText(el),
+          tag: el.tagName.toLowerCase(),
+          occurrence: current.occurrence,
+          context: current.context,
+        }),
+      );
+    }
+    if (document.activeElement === el) el.blur();
+  }
+
+  function onRichKeyDown(event: KeyboardEvent) {
+    const current = rich;
+    if (!current) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      finishRich(false);
+    } else if (event.key === "Enter" && !event.shiftKey) {
+      // In Listen und Absätzen teilt der Browser selbst (neues <li> / <p>);
+      // überall sonst entsteht ein Zeilenumbruch statt eines <div>.
+      const anchor = window.getSelection()?.anchorNode ?? null;
+      const native = enclosing(anchor, "li") || (current.paragraphs && enclosing(anchor, "p"));
+      if (!native) {
+        event.preventDefault();
+        if (!exec("insertLineBreak")) insertAtSelection(document.createElement("br"));
+        current.dirty = true;
+      }
+    }
+    // Tastatur-Shortcuts der Seite (z. B. "/" für Suche) nicht auslösen.
+    event.stopPropagation();
+  }
+
+  function onRichBlur(event: FocusEvent) {
+    // Fokus wandert in die Toolbar (Link-Feld): Sitzung bleibt offen.
+    if (toolbar?.contains(event.relatedTarget)) return;
+    finishRich(true);
+  }
+
+  /** Einfügen ist immer reiner Text – fremdes Markup kommt nie in den Block. */
+  function onRichPaste(event: ClipboardEvent) {
+    event.preventDefault();
+    const current = rich;
+    const text = event.clipboardData?.getData("text/plain") ?? "";
+    if (!current || text === "") return;
+    if (!exec("insertText", text)) {
+      insertAtSelection(document.createTextNode(text.replace(/\s+/g, " ")));
+    }
+    current.dirty = true;
+  }
+
+  function onRichDrop(event: DragEvent) {
+    event.preventDefault();
+  }
+
+  function onRichInput() {
+    if (!rich) return;
+    rich.dirty = true;
+    toolbar?.place(rich.el);
+  }
+
+  function onRichSelection() {
+    toolbar?.state({ bold: queryState("bold"), italic: queryState("italic") });
+  }
+
+  function startRich(el: HTMLElement, point?: { x: number; y: number }) {
+    if (editing) finishEdit(true);
+    if (rich) finishRich(true);
+    setHover(null);
+    hidePill();
+    // Markup VOR jeder Änderung festhalten: beim ersten Edit exakt das vom Server
+    // gelieferte innerHTML, danach das zuletzt gemeldete (kanonische) Markup.
+    const oldHtml = richCurrent.get(el) ?? el.innerHTML;
+    const originalHtml = richOriginals.get(el) ?? oldHtml;
+    const sameMarkup = Array.from(document.querySelectorAll<HTMLElement>(`[${RICH_ATTR}]`)).filter(
+      (other) => other === el || (richOriginals.get(other) ?? other.innerHTML) === originalHtml,
+    );
+    const original = new WeakSet<Node>();
+    const collect = (node: Node) => {
+      original.add(node);
+      node.childNodes.forEach(collect);
+    };
+    el.childNodes.forEach(collect);
+    const paragraphs = Array.from(el.children).some((child) => child.localName === "p");
+    rich = {
+      el,
+      saved: Array.from(el.childNodes).map((node) => node.cloneNode(true)),
+      oldHtml,
+      canonicalOld: serializeRich(el),
+      oldText: renderedText(el),
+      paragraphs,
+      blocks: canHoldBlocks(el),
+      keepB: el.querySelector("b") !== null,
+      keepI: el.querySelector("i") !== null,
+      keepNbsp: (el.textContent ?? "").includes("\u00a0"),
+      original,
+      dirty: false,
+      occurrence: { index: Math.max(0, sameMarkup.indexOf(el)), total: Math.max(1, sameMarkup.length) },
+      context: richContext(el, originals),
+    };
+    el.setAttribute("contenteditable", "true");
+    el.setAttribute(EDITING_ATTR, "");
+    el.addEventListener("keydown", onRichKeyDown);
+    el.addEventListener("blur", onRichBlur);
+    el.addEventListener("paste", onRichPaste);
+    el.addEventListener("drop", onRichDrop);
+    el.addEventListener("input", onRichInput);
+    document.addEventListener("selectionchange", onRichSelection);
+    el.focus();
+    if (paragraphs) exec("defaultParagraphSeparator", "p");
+
+    // Cursor an die Klickstelle (nicht alles markieren: Tippen würde sonst die
+    // gesamte Formatierung ersetzen); ohne Klickposition ans Ende.
+    try {
+      let range: Range | null = null;
+      const doc = document as Document & {
+        caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+        caretRangeFromPoint?: (x: number, y: number) => Range | null;
+      };
+      if (point && doc.caretPositionFromPoint) {
+        const caret = doc.caretPositionFromPoint(point.x, point.y);
+        if (caret && el.contains(caret.offsetNode)) {
+          range = document.createRange();
+          range.setStart(caret.offsetNode, caret.offset);
+        }
+      } else if (point && doc.caretRangeFromPoint) {
+        const caret = doc.caretRangeFromPoint(point.x, point.y);
+        if (caret && el.contains(caret.startContainer)) range = caret;
+      }
+      if (!range) {
+        range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+      }
+      range.collapse(true);
+      selectRange(range);
+    } catch {
+      // ohne Selection-API bleibt der Cursor, wo der Browser ihn setzt
+    }
+    toolbar?.show(el, { list: rich.blocks });
+  }
+
+  // --- Bilder ----------------------------------------------------------------
+
+  const pickImage = (img: HTMLImageElement) => {
+    hidePill();
+    const editId = newEditId();
+    edits.set(editId, {
+      kind: "image",
+      el: img,
+      src: img.getAttribute("src"),
+      srcset: img.getAttribute("srcset"),
+      sizes: img.getAttribute("sizes"),
+    });
+    post(
+      createMessage("ek:git-image-pick", {
+        editId,
+        loc: img.getAttribute(LOC_ATTR),
+        pathname: window.location.pathname,
+        src: sourceSrc(img),
+        alt: img.getAttribute("alt") ?? "",
+      }),
+    );
+  };
+
+  const begin = (hit: Hit, point?: { x: number; y: number }) => {
+    if (hit.kind === "text") startEdit(hit.el);
+    else if (hit.kind === "rich") startRich(hit.el, point);
+    else if (hit.kind === "image") pickImage(hit.el as HTMLImageElement);
+    // "rich-locked"/"mixed"/"unresolvable": bewusst keine Aktion und keine Nachricht
+  };
+
+  // --- Klick -----------------------------------------------------------------
+
+  const onClick = (event: MouseEvent) => {
+    const target = event.target;
+    if (pill && pillTarget && target instanceof Node && pill.contains(target)) {
+      event.preventDefault();
+      event.stopPropagation();
+      begin(pillTarget);
+      return;
+    }
+    const active = editing?.el ?? rich?.el;
+    if (active) {
+      // Klick ins editierte Element (z. B. ein <a>): Cursor setzen, nicht navigieren.
+      if (target instanceof Node && active.contains(target)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    const hit = classify(target);
+    if (!hit) return;
+    // Gesperrter/zusammengesetzter Text: nichts abfangen (Links funktionieren weiter), nichts melden.
+    if (isNotice(hit)) return;
+    // Links/Buttons funktionieren normal weiter; bearbeiten per Pill oder Alt-Klick.
+    if (isInteractive(hit) && !event.altKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    begin(hit, { x: event.clientX, y: event.clientY });
+  };
+
+  // --- Nachrichten vom Studio --------------------------------------------------
+
+  /** Beantwortet ein Hello mit `ek:git-ready` – genau EINMAL pro Seiten-Load
+   *  (je Studio-Origin und Pfad). Das Studio wiederholt sein Hello, bis ein Ready
+   *  ankommt; alle weiteren Hellos desselben Loads sind damit schon beantwortet.
+   *  Erst ein geänderter Pfad (Client-Navigation) wird erneut gemeldet. */
+  const sendReady = () => {
+    lastPath = window.location.pathname;
+    const origin = studioOrigin;
+    if (!origin) return;
+    if (shared.ready?.origin === origin && shared.ready.pathname === lastPath) return;
+    shared.ready = { origin, pathname: lastPath };
+    const annotated = document.querySelectorAll(`[${LOC_ATTR}]`).length;
+    post(createMessage("ek:git-ready", { pathname: lastPath, annotated }));
+  };
+
+  const activate = (origin: string, solicited: boolean) => {
+    const first = studioOrigin === null;
+    studioOrigin = origin;
+    if (first) {
+      styleEl = document.createElement("style");
+      styleEl.setAttribute(UI_ATTR, "");
+      styleEl.textContent =
+        `[${HOVER_ATTR}],[${EDITING_ATTR}]{outline:2px solid ${ACCENT}!important;outline-offset:2px!important}` +
+        `[${HOVER_ATTR}="text"],[${HOVER_ATTR}="rich"],[${EDITING_ATTR}]{cursor:text!important}` +
+        `[${HOVER_ATTR}="image"]{cursor:pointer!important}`;
+      document.head.appendChild(styleEl);
+
+      pill = document.createElement("button");
+      pill.type = "button";
+      pill.setAttribute(UI_ATTR, "");
+      pill.style.cssText =
+        `display:none;position:fixed;z-index:2147483647;margin:0;padding:2px 8px;border:0;` +
+        `border-radius:4px 4px 0 0;background:${ACCENT};color:#fff;font:500 12px/20px system-ui,sans-serif;` +
+        `cursor:pointer;white-space:nowrap`;
+      document.body.appendChild(pill);
+      toolbar = createRichToolbar({
+        command: richCommand,
+        done: () => finishRich(true),
+        leave: (to) => {
+          if (rich && !(to instanceof Node && rich.el.contains(to))) finishRich(true);
+        },
+      });
+
+      document.addEventListener("click", onClick, true);
+      document.addEventListener("mouseover", onMouseOver, true);
+      window.addEventListener("scroll", onScroll, true);
+      // Routenwechsel erst ab jetzt beobachten (History-Patch nur im Studio-iframe).
+      try {
+        stopWatching = options.watchNavigation?.(() => bridge.navigated(window.location.pathname)) ?? null;
+      } catch {
+        stopWatching = null;
+      }
+      try {
+        // Nach einem Full-Page-Reload im iframe ohne erneutes Hello weiterarbeiten.
+        window.sessionStorage.setItem(SESSION_KEY, origin);
+      } catch {
+        // Storage im Third-Party-iframe ggf. gesperrt – dann eben neuer Handshake
+      }
+    }
+    // Nach einem Reload (Origin aus dem sessionStorage) wird still aktiviert: das
+    // Ready ist immer die Antwort auf ein Hello, nie eine zweite, eigene Meldung.
+    if (solicited) sendReady();
+  };
+
+  /** Nimmt einen Edit lokal zurück; liefert das betroffene Element (oder null). */
+  const revert = (editId: string): HTMLElement | null => {
+    const record = edits.get(editId);
+    if (!record) return null;
+    edits.delete(editId);
+    if (record.kind === "text") {
+      if (editing?.el === record.el) finishEdit(false);
+      restore(record.el, record.nodes);
+      // Kein Edit dieses Elements mehr offen → es zeigt wieder sein Original.
+      const stillEdited = Array.from(edits.values()).some((other) => other.el === record.el);
+      if (!stillEdited) originals.delete(record.el);
+    } else if (record.kind === "rich") {
+      if (rich?.el === record.el) finishRich(false);
+      restoreRich(record.el, record.saved);
+      const stillEdited = Array.from(edits.values()).some((other) => other.el === record.el);
+      if (stillEdited) richCurrent.set(record.el, record.oldHtml);
+      else {
+        richCurrent.delete(record.el);
+        richOriginals.delete(record.el);
+      }
+    } else {
+      setAttr(record.el, "srcset", record.srcset);
+      setAttr(record.el, "sizes", record.sizes);
+      setAttr(record.el, "src", record.src);
+    }
+    return record.el;
+  };
+
+  const onMessage = (event: MessageEvent) => {
+    if (event.source !== parent) return;
+    if (!isAllowedOrigin(event.origin, origins)) return;
+    const message = parseMessage(event.data);
+    if (!message) return;
+
+    if (message.type === "ek:git-hello") {
+      activate(event.origin, true);
+      return;
+    }
+    if (!studioOrigin) return; // alles andere erst nach dem Handshake
+
+    if (message.type === "ek:git-image-set") {
+      const record = edits.get(message.editId);
+      if (record?.kind !== "image") return;
+      // srcset/sizes würden das neue src überstimmen.
+      record.el.removeAttribute("srcset");
+      record.el.removeAttribute("sizes");
+      record.el.setAttribute("src", message.src);
+    } else if (message.type === "ek:git-revert") {
+      revert(message.editId);
+    } else if (message.type === "ek:git-mark-unresolvable") {
+      // Reihenfolge egal: jeder Edit wird auf den Stand VOR sich zurückgesetzt und
+      // das Element erst markiert, wenn es wieder seinen Originalinhalt zeigt.
+      const reason = message.reason.slice(0, 200);
+      const affected = new Set<HTMLElement>();
+      for (const editId of message.editIds) {
+        const el = revert(editId);
+        if (el) affected.add(el);
+      }
+      for (const el of affected) {
+        // Weitere, nicht genannte Edits desselben Elements wären danach unsichtbar
+        // „offen“ – sie gehören zum selben, nicht auflösbaren Inhalt.
+        for (const [otherId, other] of Array.from(edits)) if (other.el === el) revert(otherId);
+        unresolvableKeys.set(unresolvableKey(el, contentOf(el)), reason);
+        el.setAttribute(UNRESOLVABLE_ATTR, reason);
+        richOk.delete(el);
+        if (hovered === el) setHover(null);
+      }
+      if (pillTarget && affected.has(pillTarget.el)) hidePill();
+      // Der Zeiger steht meist noch auf dem gerade bearbeiteten Element: den Hinweis
+      // sofort zeigen, nicht erst nach der nächsten Mausbewegung.
+      for (const el of affected) {
+        let under = false;
+        try {
+          under = el.matches(":hover");
+        } catch {
+          // ohne :hover-Unterstützung erscheint der Hinweis beim nächsten Überfahren
+        }
+        const hit = under && !editing && !rich ? classify(el) : null;
+        if (hit) {
+          setHover(hit);
+          showPill(hit);
+          break;
+        }
+      }
+    }
+  };
+
+  window.addEventListener("message", onMessage);
+
+  try {
+    const stored = window.sessionStorage.getItem(SESSION_KEY);
+    if (stored && isAllowedOrigin(stored, origins)) activate(stored, false);
+  } catch {
+    // siehe oben
+  }
+
+  const bridge: Bridge = {
+    navigated(pathname) {
+      if (!studioOrigin || pathname === lastPath) return;
+      lastPath = pathname;
+      hidePill();
+      post(createMessage("ek:git-navigated", { pathname }));
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      if (shared.active === bridge) shared.active = null;
+      window.removeEventListener("message", onMessage);
+      if (editing) finishEdit(false);
+      if (rich) finishRich(false);
+      toolbar?.destroy();
+      document.removeEventListener("click", onClick, true);
+      document.removeEventListener("mouseover", onMouseOver, true);
+      window.removeEventListener("scroll", onScroll, true);
+      if (pillTimer) clearTimeout(pillTimer);
+      try {
+        stopWatching?.();
+      } catch {
+        // Aufräumen einer Fremdfunktion darf das eigene nicht verhindern
+      }
+      stopWatching = null;
+      hovered?.removeAttribute(HOVER_ATTR);
+      document
+        .querySelectorAll(`[${UNRESOLVABLE_ATTR}]`)
+        .forEach((el) => el.removeAttribute(UNRESOLVABLE_ATTR));
+      styleEl?.remove();
+      pill?.remove();
+      studioOrigin = null;
+    },
+  };
+  shared.active = bridge;
+  return bridge;
+}
+
+/**
+ * Hook hinter allen Einstiegen. Hängt nichts an, solange die Seite nicht in einem
+ * iframe läuft UND eine erlaubte Studio-Origin den Handshake (`ek:git-hello`)
+ * geschickt hat – für normale Besucher ist er wirkungslos.
+ *
+ * `pathname`: vom Router gelieferter Pfad (Next: `usePathname`). Einstiege ohne
+ * Router-Anbindung lassen ihn weg und übergeben stattdessen `watchNavigation`.
+ * Die Optionen werden beim Mount gelesen; spätere Änderungen wirken nicht.
+ */
+export function useEditkraftSourceBridge(
+  studioOrigins: string | string[],
+  options: BridgeOptions & { pathname?: string | null | undefined } = {},
+): void {
+  const { pathname } = options;
+  const bridgeRef = useRef<Bridge | null>(null);
+  const optionsRef = useRef<BridgeOptions>(options);
+  optionsRef.current = options;
+  const originsKey = (Array.isArray(studioOrigins) ? studioOrigins : [studioOrigins])
+    .filter(Boolean)
+    .join("\n");
+
+  useEffect(() => {
+    if (typeof window === "undefined" || window.parent === window) return;
+    const origins = originsKey ? originsKey.split("\n") : [];
+    if (origins.length === 0) return;
+    const bridge = createBridge(origins, {
+      unwrapImageSrc: (src, img) => optionsRef.current.unwrapImageSrc?.(src, img),
+      watchNavigation: optionsRef.current.watchNavigation,
+    });
+    bridgeRef.current = bridge;
+    return () => {
+      bridge.destroy();
+      bridgeRef.current = null;
+    };
+  }, [originsKey]);
+
+  useEffect(() => {
+    if (pathname === undefined) return;
+    bridgeRef.current?.navigated(pathname ?? window.location.pathname);
+  }, [pathname]);
+}

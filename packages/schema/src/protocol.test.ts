@@ -158,6 +158,7 @@ describe("Git-Modus-Messages", () => {
       }),
       createMessage("ek:git-image-set", { editId: "e2", src: "blob:x" }),
       createMessage("ek:git-revert", { editId: "e1" }),
+      createMessage("ek:git-mark-unresolvable", { editIds: ["e1", "e2"], reason: "no-source-literal" }),
     ];
     for (const msg of messages) {
       expect(msg.channel).toBe(PROTOCOL_CHANNEL);
@@ -195,6 +196,17 @@ describe("Git-Modus-Messages", () => {
     expect(parseMessage({ ...env, type: "ek:git-ready", pathname: "/", annotated: -1 })).toBeNull();
     expect(parseMessage({ ...env, type: "ek:git-image-set", editId: "e" })).toBeNull();
     expect(parseMessage({ ...env, type: "ek:git-revert" })).toBeNull();
+    // ek:git-mark-unresolvable: editIds nicht leer, begrenzt; reason Pflicht und begrenzt.
+    const mark = { ...env, type: "ek:git-mark-unresolvable" };
+    expect(parseMessage({ ...mark, editIds: ["e1"], reason: "" })).not.toBeNull();
+    expect(parseMessage({ ...mark, editIds: [], reason: "x" })).toBeNull();
+    expect(parseMessage({ ...mark, editIds: ["e1"] })).toBeNull();
+    expect(parseMessage({ ...mark, editIds: "e1", reason: "x" })).toBeNull();
+    expect(parseMessage({ ...mark, editIds: [""], reason: "x" })).toBeNull();
+    expect(parseMessage({ ...mark, editIds: ["e1"], reason: "x".repeat(201) })).toBeNull();
+    expect(
+      parseMessage({ ...mark, editIds: Array.from({ length: 201 }, (_, i) => `e${i}`), reason: "x" }),
+    ).toBeNull();
     expect(parseMessage({ channel: "other", v: 1, type: "ek:git-hello" })).toBeNull();
   });
 });

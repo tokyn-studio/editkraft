@@ -121,7 +121,8 @@ export type EkGlobalUpdateMessage = z.infer<typeof ekGlobalUpdateMessage>;
 //
 //   site → studio: ek:git-ready, ek:git-navigated, ek:git-text-edit, ek:git-rich-edit,
 //                  ek:git-image-pick
-//   studio → site: ek:git-hello (Handshake), ek:git-image-set, ek:git-revert
+//   studio → site: ek:git-hello (Handshake), ek:git-image-set, ek:git-revert,
+//                  ek:git-mark-unresolvable
 
 /** Studio → Site: Handshake. Die Site antwortet mit `ek:git-ready`. */
 export const ekGitHelloMessage = z.object({
@@ -254,6 +255,21 @@ export const ekGitRevertMessage = z.object({
 });
 export type EkGitRevertMessage = z.infer<typeof ekGitRevertMessage>;
 
+/**
+ * Studio → Site: Diese Edits lassen sich keinem Literal im Quelltext zuordnen
+ * (Inhalt kommt zur Laufzeit aus API/CMS/Datenbank). Die Bridge nimmt sie lokal
+ * zurück und zeigt auf den betroffenen Elementen für den Rest der Sitzung einen
+ * Hinweis statt des Editors. Unbekannte `editIds` werden ignoriert. `reason` ist
+ * ein kurzer, maschinenlesbarer Grund (z. B. `"no-source-literal"`).
+ */
+export const ekGitMarkUnresolvableMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-mark-unresolvable"),
+  editIds: z.array(z.string().min(1).max(200)).min(1).max(200),
+  reason: z.string().max(200),
+});
+export type EkGitMarkUnresolvableMessage = z.infer<typeof ekGitMarkUnresolvableMessage>;
+
 export const ekMessage = z.discriminatedUnion("type", [
   ekReadyMessage,
   ekSelectMessage,
@@ -271,6 +287,7 @@ export const ekMessage = z.discriminatedUnion("type", [
   ekGitImagePickMessage,
   ekGitImageSetMessage,
   ekGitRevertMessage,
+  ekGitMarkUnresolvableMessage,
 ]);
 
 export type EkReadyMessage = z.infer<typeof ekReadyMessage>;

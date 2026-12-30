@@ -55,6 +55,30 @@ export default defineConfig([
     external,
     onSuccess: async () => ensureUseClient(["dist/source.js", "dist/source.cjs"]),
   },
+  // Git-Modus: routerunabhängige Client-Bridge ohne next/* (`@editkraft/react/source/client`).
+  {
+    entry: { "source-client": "src/source/client.tsx" },
+    format: ["esm", "cjs"],
+    dts: true,
+    clean: false,
+    sourcemap: true,
+    treeshake: true,
+    external,
+    onSuccess: async () => ensureUseClient(["dist/source-client.js", "dist/source-client.cjs"]),
+  },
+  // Git-Modus: Vite-Plugin (`@editkraft/react/source/vite`). magic-string (Source-Map)
+  // wird eingebündelt, damit das Paket keine zusätzliche Laufzeit-Dependency bekommt.
+  {
+    entry: { "source-vite": "src/source/vite.ts" },
+    format: ["esm", "cjs"],
+    dts: true,
+    clean: false,
+    sourcemap: true,
+    treeshake: true,
+    platform: "node",
+    external,
+    noExternal: ["magic-string", "@jridgewell/sourcemap-codec"],
+  },
   // Git-Modus: Build-seitiger Next-Config-Wrapper (`@editkraft/react/source/next`).
   {
     entry: { "source-next": "src/source/next.ts" },

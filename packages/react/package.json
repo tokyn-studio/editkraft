@@ -1,7 +1,7 @@
 {
   "name": "@editkraft/react",
   "version": "0.14.2",
-  "description": "Client editing for Next.js sites that live in Git: build-time source annotation and a preview bridge for the editkraft Studio (git mode), plus the classic block renderer.",
+  "description": "Client editing for React sites that live in Git (Next.js, early: Vite + React): build-time source annotation and a preview bridge for the editkraft Studio (git mode), plus the classic block renderer.",
   "keywords": [
     "editkraft",
     "nextjs",
@@ -18,7 +18,10 @@
     "app-router",
     "turbopack",
     "webpack-loader",
-    "supabase"
+    "supabase",
+    "vite",
+    "vite-plugin",
+    "react-router"
   ],
   "homepage": "https://editkraft.com",
   "repository": {
@@ -52,10 +55,20 @@
       "import": "./dist/source.js",
       "require": "./dist/source.cjs"
     },
+    "./source/client": {
+      "types": "./dist/source-client.d.ts",
+      "import": "./dist/source-client.js",
+      "require": "./dist/source-client.cjs"
+    },
     "./source/next": {
       "types": "./dist/source-next.d.ts",
       "import": "./dist/source-next.js",
       "require": "./dist/source-next.cjs"
+    },
+    "./source/vite": {
+      "types": "./dist/source-vite.d.ts",
+      "import": "./dist/source-vite.js",
+      "require": "./dist/source-vite.cjs"
     },
     "./source/setup": {
       "types": "./dist/source-setup.d.ts",
@@ -84,6 +97,14 @@
     "react": ">=18",
     "react-dom": ">=18"
   },
+  "peerDependenciesMeta": {
+    "next": {
+      "optional": true
+    },
+    "@supabase/supabase-js": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@supabase/supabase-js": "^2.50.0",
     "@testing-library/react": "^16.1.0",
@@ -91,6 +112,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "jsdom": "^25.0.0",
+    "magic-string": "^0.30.21",
     "next": "^15.1.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

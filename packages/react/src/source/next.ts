@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
+import { isEditkraftSourceEnabled } from "./activation";
+
 export { annotateSource, SOURCE_LOC_ATTR } from "./annotate";
+export { isEditkraftSourceEnabled };
 
 /** Loader-Specifier – wird vom Bundler aus dem Kundenprojekt heraus aufgelöst. */
 const LOADER = "@editkraft/react/source/loader";
@@ -17,22 +20,6 @@ export interface EditkraftSourceOptions {
   root?: string;
   /** Überschreibt die ENV-Steuerung (siehe `isEditkraftSourceEnabled`). */
   enabled?: boolean;
-}
-
-/**
- * ENV-Steuerung der Annotation (ohne `options.enabled`):
- *  1. `EDITKRAFT_SOURCE=1` → an (explizit, auch auf Production);
- *  2. `EDITKRAFT_SOURCE=0` → aus (explizites Opt-out, auch auf Vercel-Previews);
- *  3. sonst: an genau dann, wenn `VERCEL_ENV === "preview"` (setzt Vercel auf
- *     Preview-Deployments) – nie auf `production`, nie lokal/`development`.
- */
-export function isEditkraftSourceEnabled(
-  env: Record<string, string | undefined> = process.env,
-): boolean {
-  const flag = env.EDITKRAFT_SOURCE?.trim();
-  if (flag === "1") return true;
-  if (flag === "0") return false;
-  return env.VERCEL_ENV === "preview";
 }
 
 type AnyRecord = Record<string, unknown>;
@@ -112,9 +99,9 @@ function apply<T extends object>(nextConfig: T, root: string): T {
 
 /**
  * Next-Config-Wrapper für den Git-Modus: registriert den Annotations-Loader für
- * Turbopack und webpack. Aktiv auf Vercel-Preview-Deployments
- * (`VERCEL_ENV=preview`) oder mit `EDITKRAFT_SOURCE=1`; `EDITKRAFT_SOURCE=0`
- * schaltet ab. Sonst kommt die Config unverändert zurück und das
+ * Turbopack und webpack. Aktiv auf Preview-Deployments von Vercel
+ * (`VERCEL_ENV=preview`) und Netlify (`CONTEXT=deploy-preview|branch-deploy`)
+ * oder mit `EDITKRAFT_SOURCE=1`; `EDITKRAFT_SOURCE=0` schaltet ab. Sonst kommt die Config unverändert zurück und das
  * Produktions-HTML bleibt exakt wie zuvor.
  */
 export function withEditkraftSource<T extends object>(

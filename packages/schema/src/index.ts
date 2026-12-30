@@ -115,6 +115,7 @@ export {
   ekGitImageSetMessage,
   ekGitRevertMessage,
   ekGitRichEditMessage,
+  ekGitMarkUnresolvableMessage,
   createMessage,
   isAllowedOrigin,
   type EkReadyMessage,
@@ -133,6 +134,7 @@ export {
   type EkGitImageSetMessage,
   type EkGitRevertMessage,
   type EkGitRichEditMessage,
+  type EkGitMarkUnresolvableMessage,
   type EkMessage,
   type BlockSchemaDescriptor,
 } from "./protocol";

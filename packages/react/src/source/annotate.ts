@@ -90,7 +90,7 @@ function escapeAttr(value: string): string {
  *
  * Annotiert werden Host-Elemente (kleingeschriebene Tags) mit mindestens einem
  * nicht-leeren JSXText- oder einem JSXExpressionContainer-Kind sowie `<img>` und
- * `<Image>`. `<Link>` (next/link reicht unbekannte Props an sein `<a>` durch) wird
+ * `<Image>`. `<Link>` (next/link und react-router reichen unbekannte Props an ihr `<a>` durch) wird
  * wie ein Host-Element behandelt. Host-Elemente mit `dangerouslySetInnerHTML`
  * bekommen zusätzlich `data-ek-rich="1"`, Elemente mit zusammengesetztem Text
  * (mehrere Expressions oder Text + Expression) `data-ek-mixed="1"`. Andere Komponenten bleiben unberührt. Das Attribut wird per
@@ -99,8 +99,32 @@ function escapeAttr(value: string): string {
  * ohne JSX kommen unverändert zurück.
  */
 export function annotateSource(code: string, relPath: string): string {
+  const inserts = collectAnnotations(code, relPath);
+  if (inserts.length === 0) return code;
+
+  // Von hinten nach vorn spleißen, damit frühere Offsets gültig bleiben.
+  let out = code;
+  for (let i = inserts.length - 1; i >= 0; i--) {
+    const { pos, text } = inserts[i]!;
+    out = out.slice(0, pos) + text + out.slice(pos);
+  }
+  return out;
+}
+
+/** Eine Einfügung von `annotateSource`: `text` an Offset `pos` des Originals. */
+export interface SourceAnnotation {
+  pos: number;
+  text: string;
+}
+
+/**
+ * Die Einfügungen hinter `annotateSource`, aufsteigend nach `pos` und ohne sie
+ * anzuwenden – für Integrationen, die daraus eine Source-Map erzeugen (Vite).
+ * Leeres Array = Datei bleibt unverändert.
+ */
+export function collectAnnotations(code: string, relPath: string): SourceAnnotation[] {
   // Schneller Ausstieg: ohne "<" kann kein JSX enthalten sein.
-  if (!code.includes("<")) return code;
+  if (!code.includes("<")) return [];
 
   const plugins: ParserPlugin[] = /\.jsx?$/.test(relPath) ? ["jsx"] : ["jsx", "typescript"];
   let ast: Node;
@@ -113,11 +137,11 @@ export function annotateSource(code: string, relPath: string): string {
     }) as unknown as Node;
   } catch {
     // Syntaxfehler meldet der eigentliche Compiler – wir fassen die Datei nicht an.
-    return code;
+    return [];
   }
 
   const file = escapeAttr(relPath.replace(/\\/g, "/"));
-  const inserts: { pos: number; text: string }[] = [];
+  const inserts: SourceAnnotation[] = [];
 
   walk(ast, (node) => {
     if (node.type !== "JSXElement") return;
@@ -158,11 +182,5 @@ export function annotateSource(code: string, relPath: string): string {
     inserts.push({ pos, text: ` ${SOURCE_LOC_ATTR}="${file}:${line}:${column}"${rich}${mixed}` });
   });
 
-  if (inserts.length === 0) return code;
-
-  // Von hinten nach vorn spleißen, damit frühere Offsets gültig bleiben.
-  inserts.sort((a, b) => b.pos - a.pos);
-  let out = code;
-  for (const { pos, text } of inserts) out = out.slice(0, pos) + text + out.slice(pos);
-  return out;
+  return inserts.sort((a, b) => a.pos - b.pos);
 }

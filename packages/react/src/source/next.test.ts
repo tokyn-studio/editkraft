@@ -82,6 +82,37 @@ describe("Aktivierungsmatrix", () => {
   });
 });
 
+describe("Aktivierung auf anderen Hostern", () => {
+  // [env, erwartet aktiv]
+  const matrix: [Record<string, string>, boolean][] = [
+    // Netlify: Deploy-Previews und Branch-Deploys, nie Production.
+    [{ NETLIFY: "true", CONTEXT: "deploy-preview" }, true],
+    [{ NETLIFY: "true", CONTEXT: "branch-deploy" }, true],
+    [{ NETLIFY: "true", CONTEXT: "production" }, false],
+    [{ NETLIFY: "true", CONTEXT: "dev" }, false],
+    [{ NETLIFY: "true" }, false],
+    // `CONTEXT` allein (ohne Netlify) ist kein Signal.
+    [{ CONTEXT: "deploy-preview" }, false],
+    // Explizites Flag schlägt den Hoster in beide Richtungen.
+    [{ NETLIFY: "true", CONTEXT: "deploy-preview", EDITKRAFT_SOURCE: "0" }, false],
+    [{ NETLIFY: "true", CONTEXT: "production", EDITKRAFT_SOURCE: "1" }, true],
+    // Cloudflare Pages: Production-Branch nicht erkennbar → nur explizit.
+    [{ CF_PAGES: "1", CF_PAGES_BRANCH: "editkraft/draft" }, false],
+    [{ CF_PAGES: "1", CF_PAGES_BRANCH: "main" }, false],
+    [{ CF_PAGES: "1", CF_PAGES_BRANCH: "editkraft/draft", EDITKRAFT_SOURCE: "1" }, true],
+  ];
+
+  it.each(matrix)("%j → %s", (env, expected) => {
+    expect(isEditkraftSourceEnabled(env)).toBe(expected);
+
+    for (const name of ["EDITKRAFT_SOURCE", "VERCEL_ENV", "NETLIFY", "CONTEXT", "CF_PAGES", "CF_PAGES_BRANCH"]) {
+      vi.stubEnv(name, env[name] ?? "");
+    }
+    const config = { reactStrictMode: true };
+    expect(withEditkraftSource(config, { root: "/repo" }) !== config).toBe(expected);
+  });
+});
+
 describe("Loader", () => {
   const run = (resourcePath: string, code: string) =>
     loader.call({ resourcePath, getOptions: () => ({ root: "/repo" }) }, code);
