@@ -113,6 +113,82 @@ export const ekGlobalUpdateMessage = z.object({
 });
 export type EkGlobalUpdateMessage = z.infer<typeof ekGlobalUpdateMessage>;
 
+// --- Git-Modus -------------------------------------------------------------
+// Zweiter Content-Modus: das GitHub-Repo des Kunden bleibt Single Source of
+// Truth. Die Site-Bridge (`@editkraft/react/source`) meldet Text-/Bild-Edits
+// samt Quelltext-Position (`loc` = "<pfad>:<zeile>:<spalte>" aus `data-ek-loc`),
+// das Studio committet sie auf einen Draft-Branch.
+//
+//   site → studio: ek:git-ready, ek:git-navigated, ek:git-text-edit, ek:git-image-pick
+//   studio → site: ek:git-hello (Handshake), ek:git-image-set, ek:git-revert
+
+/** Studio → Site: Handshake. Die Site antwortet mit `ek:git-ready`. */
+export const ekGitHelloMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-hello"),
+});
+export type EkGitHelloMessage = z.infer<typeof ekGitHelloMessage>;
+
+/** Site → Studio: Bridge aktiv. `annotated` = Anzahl der `[data-ek-loc]`-Elemente. */
+export const ekGitReadyMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-ready"),
+  pathname: z.string(),
+  annotated: z.number().int().nonnegative(),
+});
+export type EkGitReadyMessage = z.infer<typeof ekGitReadyMessage>;
+
+/** Site → Studio: Routenwechsel innerhalb des iframes. */
+export const ekGitNavigatedMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-navigated"),
+  pathname: z.string(),
+});
+export type EkGitNavigatedMessage = z.infer<typeof ekGitNavigatedMessage>;
+
+/** Site → Studio: Text wurde inline geändert. `oldText`/`newText` sind der
+ *  gerenderte Text (innerText-artig, Whitespace normalisiert). */
+export const ekGitTextEditMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-text-edit"),
+  editId: z.string(),
+  loc: z.string().nullable(),
+  pathname: z.string(),
+  oldText: z.string(),
+  newText: z.string(),
+  tag: z.string(),
+});
+export type EkGitTextEditMessage = z.infer<typeof ekGitTextEditMessage>;
+
+/** Site → Studio: Bild angeklickt – das Studio öffnet die Bildauswahl. */
+export const ekGitImagePickMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-image-pick"),
+  editId: z.string(),
+  loc: z.string().nullable(),
+  pathname: z.string(),
+  src: z.string(),
+  alt: z.string(),
+});
+export type EkGitImagePickMessage = z.infer<typeof ekGitImagePickMessage>;
+
+/** Studio → Site: angezeigtes Bild lokal austauschen (Vorschau bis zum Rebuild). */
+export const ekGitImageSetMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-image-set"),
+  editId: z.string(),
+  src: z.string(),
+});
+export type EkGitImageSetMessage = z.infer<typeof ekGitImageSetMessage>;
+
+/** Studio → Site: Edit lokal zurücknehmen (alter Text / altes Bild). */
+export const ekGitRevertMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-revert"),
+  editId: z.string(),
+});
+export type EkGitRevertMessage = z.infer<typeof ekGitRevertMessage>;
+
 export const ekMessage = z.discriminatedUnion("type", [
   ekReadyMessage,
   ekSelectMessage,
@@ -122,6 +198,13 @@ export const ekMessage = z.discriminatedUnion("type", [
   ekFocusFieldMessage,
   ekGlobalsMessage,
   ekGlobalUpdateMessage,
+  ekGitHelloMessage,
+  ekGitReadyMessage,
+  ekGitNavigatedMessage,
+  ekGitTextEditMessage,
+  ekGitImagePickMessage,
+  ekGitImageSetMessage,
+  ekGitRevertMessage,
 ]);
 
 export type EkReadyMessage = z.infer<typeof ekReadyMessage>;

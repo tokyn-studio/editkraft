@@ -132,3 +132,53 @@ describe("Site-Globals-Messages", () => {
     expect(parseMessage({ channel: "editkraft", v: 1, type: "ek:does-not-exist" })).toBeNull();
   });
 });
+
+describe("Git-Modus-Messages", () => {
+  const edit = {
+    editId: "e1",
+    loc: "app/page.tsx:12:6",
+    pathname: "/",
+    oldText: "Hello",
+    newText: "Hello world",
+    tag: "h1",
+  };
+
+  it("alle ek:git-*-Typen laufen durch createMessage + parseMessage", () => {
+    const messages = [
+      createMessage("ek:git-hello", {}),
+      createMessage("ek:git-ready", { pathname: "/", annotated: 12 }),
+      createMessage("ek:git-navigated", { pathname: "/about" }),
+      createMessage("ek:git-text-edit", edit),
+      createMessage("ek:git-image-pick", {
+        editId: "e2",
+        loc: null,
+        pathname: "/",
+        src: "/hero.jpg",
+        alt: "",
+      }),
+      createMessage("ek:git-image-set", { editId: "e2", src: "blob:x" }),
+      createMessage("ek:git-revert", { editId: "e1" }),
+    ];
+    for (const msg of messages) {
+      expect(msg.channel).toBe(PROTOCOL_CHANNEL);
+      expect(parseMessage(msg)).toEqual(msg);
+    }
+  });
+
+  it("loc darf null sein, aber nicht fehlen", () => {
+    expect(parseMessage(createMessage("ek:git-text-edit", { ...edit, loc: null }))).not.toBeNull();
+    const { loc: _loc, ...withoutLoc } = edit;
+    expect(
+      parseMessage({ channel: PROTOCOL_CHANNEL, v: PROTOCOL_VERSION, type: "ek:git-text-edit", ...withoutLoc }),
+    ).toBeNull();
+  });
+
+  it("verwirft unvollständige oder falsch getypte Payloads", () => {
+    const env = { channel: PROTOCOL_CHANNEL, v: PROTOCOL_VERSION };
+    expect(parseMessage({ ...env, type: "ek:git-ready", pathname: "/" })).toBeNull();
+    expect(parseMessage({ ...env, type: "ek:git-ready", pathname: "/", annotated: -1 })).toBeNull();
+    expect(parseMessage({ ...env, type: "ek:git-image-set", editId: "e" })).toBeNull();
+    expect(parseMessage({ ...env, type: "ek:git-revert" })).toBeNull();
+    expect(parseMessage({ channel: "other", v: 1, type: "ek:git-hello" })).toBeNull();
+  });
+});
