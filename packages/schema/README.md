@@ -15,7 +15,7 @@ which depends on this package.
 
 The typed `postMessage` messages exchanged between a site's preview and the
 Studio: `ek:git-hello`, `ek:git-ready`, `ek:git-navigated`, `ek:git-text-edit`,
-`ek:git-rich-edit`, `ek:git-image-pick`, `ek:git-image-set`, `ek:git-revert`. All are part of
+`ek:git-rich-edit`, `ek:git-image-pick`, `ek:git-image-set`, `ek:git-revert`, `ek:git-mark-unresolvable`. All are part of
 `ekMessage`; use `parseMessage`, `createMessage` and `isAllowedOrigin` to
 handle them. Reference:
 [docs/GIT-MODE.md](https://github.com/tokyn-studio/editkraft/blob/main/docs/GIT-MODE.md#message-protocol).

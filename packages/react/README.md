@@ -1,6 +1,6 @@
 # @editkraft/react
 
-**Client editing for Next.js sites that live in Git.** Your client clicks a
+**Client editing for Next.js sites that live in Git** (Vite + React: early). Your client clicks a
 text or image in a preview of their site, edits it, and the change becomes a
 commit in the site's GitHub repository — no content database, no rebuild of
 the site into CMS blocks.
@@ -63,7 +63,9 @@ The Studio can open a pull request with exactly these two changes for you.
 | unset / other | `preview` | on |
 | unset / other | `production`, `development`, unset | off |
 
-On Vercel that means zero configuration. Elsewhere set `EDITKRAFT_SOURCE=1`
+On Vercel that means zero configuration. Netlify deploy previews and branch
+deploys (`NETLIFY=true`, `CONTEXT=deploy-preview` / `branch-deploy`) are
+detected as well. On Cloudflare Pages and elsewhere set `EDITKRAFT_SOURCE=1`
 for the build your draft branch is served from. Note that `data-ek-loc`
 exposes source file paths in the HTML of annotated builds.
 
@@ -76,9 +78,34 @@ withEditkraftSource(nextConfig, {
 });
 ```
 
+### Vite + React (early)
+
+```ts
+// vite.config.ts
+import { editkraftSource } from "@editkraft/react/source/vite";
+
+export default defineConfig({ plugins: [editkraftSource(), react()] });
+```
+
+```tsx
+// src/main.tsx — next to <App />
+import { EditkraftSourceBridge } from "@editkraft/react/source/client";
+
+<EditkraftSourceBridge studioOrigins={["https://studio.editkraft.com"]} />
+```
+
+Same activation rules as above. The bridge from `source/client` has no
+`next/*` import and follows route changes through the History API, so it works
+with react-router or any other client router. `next` is an optional peer
+dependency.
+
 ### Compatibility and limits
 
-Tested with Next.js 15.5 and 16 (App Router), each with Turbopack and webpack.
+| Framework | Status |
+| --- | --- |
+| Next.js 15.5 and 16 (App Router), Turbopack and webpack | tested, on a real site |
+| Vite 8 + React 19 + react-router 7 | early — tested with the repository's fixture app only |
+| Anything else (Pages Router, Remix, Astro, Vue, Svelte …) | not supported |
 
 - Only host elements, `<Link>` and `<Image>` are annotated — text passed to
   your own components is editable where a host element finally renders it.
@@ -90,8 +117,8 @@ Tested with Next.js 15.5 and 16 (App Router), each with Turbopack and webpack.
   locked, so no markup is ever lost. The prop must sit directly on a host
   element.
 
-Annotation rules, the `ek:git-*` message protocol, `planSetupEdits`
-(`@editkraft/react/source/setup`) and troubleshooting:
+Annotation rules, the `ek:git-*` message protocol, `planSetupEdits` /
+`planViteSetupEdits` (`@editkraft/react/source/setup`) and troubleshooting:
 [docs/GIT-MODE.md](https://github.com/tokyn-studio/editkraft/blob/main/docs/GIT-MODE.md).
 
 ## Classic mode (legacy)

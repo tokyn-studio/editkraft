@@ -1,7 +1,8 @@
 # Git mode — developer reference
 
 Git mode makes the text and images of an existing Next.js site editable while
-the site's GitHub repository stays the single source of truth. For the pitch
+the site's GitHub repository stays the single source of truth. Vite + React
+sites are supported at an early stage — see [Vite + React](#vite--react). For the pitch
 and the security summary see the [root README](../README.md); this page is the
 reference.
 
@@ -14,6 +15,7 @@ reference.
 - [When annotation is active](#when-annotation-is-active)
 - [`withEditkraftSource` options](#witheditkraftsource-options)
 - [Monorepos: the `root` option](#monorepos-the-root-option)
+- [Vite + React](#vite--react)
 - [Annotation rules](#annotation-rules)
 - [The bridge](#the-bridge)
 - [Message protocol](#message-protocol)
@@ -64,26 +66,49 @@ Entry points of `@editkraft/react` used by git mode:
 | `@editkraft/react/source/next` | build (Node) | `withEditkraftSource`, `isEditkraftSourceEnabled`, `annotateSource`, `SOURCE_LOC_ATTR` |
 | `@editkraft/react/source` | browser (`"use client"`) | `EditkraftSourceBridge` |
 | `@editkraft/react/source/loader` | build | the webpack/Turbopack loader (registered for you) |
-| `@editkraft/react/source/setup` | anywhere (pure) | `planSetupEdits` |
+| `@editkraft/react/source/setup` | anywhere (pure) | `planSetupEdits`, `planViteSetupEdits` |
+| `@editkraft/react/source/vite` | build (Node) | `editkraftSource` (Vite plugin), `isEditkraftSourceEnabled`, `annotateSource`, `SOURCE_LOC_ATTR` — see [Vite + React](#vite--react) |
+| `@editkraft/react/source/client` | browser | `EditkraftSourceBridge` without any `next/*` import, `watchHistoryNavigation` |
 
 ## When annotation is active
 
-`withEditkraftSource` decides once, when Next loads the config:
+`withEditkraftSource` (and the Vite plugin) decide once, when the config is
+loaded. The first matching row wins:
 
-| `EDITKRAFT_SOURCE` | `VERCEL_ENV` | Annotation |
+| # | Condition | Annotation |
 | --- | --- | --- |
-| `1` | anything | **on** — explicit opt-in, also on a production build |
-| `0` | anything | **off** — explicit opt-out, also on Vercel previews |
-| unset, empty or any other value | `preview` | **on** |
-| unset, empty or any other value | `production` | **off** |
-| unset, empty or any other value | `development` or unset (local, other hosts) | **off** |
+| 1 | `enabled` option set | whatever it says |
+| 2 | `EDITKRAFT_SOURCE=1` | **on** — explicit opt-in, also on a production build |
+| 3 | `EDITKRAFT_SOURCE=0` | **off** — explicit opt-out, also on previews |
+| 4 | Vercel preview: `VERCEL_ENV=preview` | **on** |
+| 5 | Netlify preview: `NETLIFY=true` and `CONTEXT=deploy-preview` or `CONTEXT=branch-deploy` | **on** |
+| 6 | anything else — production, local, other hosts | **off** |
 
-The `enabled` option overrides the whole table.
+`EDITKRAFT_SOURCE` unset, empty or any other value than `1`/`0` falls through
+to rows 4–6.
+
+Per host:
+
+| Host | Preview builds | Production | What you do |
+| --- | --- | --- | --- |
+| Vercel | on (`VERCEL_ENV=preview`) | off | nothing |
+| Netlify | on for deploy previews and branch deploys | off (`CONTEXT=production`) | nothing |
+| Cloudflare Pages | **off** | off | set `EDITKRAFT_SOURCE=1` in the *Preview* environment variables |
+| Any other host, local | off | off | set `EDITKRAFT_SOURCE=1` for the build or dev server the Studio embeds |
 
 - **Vercel:** zero config. Vercel sets `VERCEL_ENV=preview` on every preview
   deployment, including the one for the Studio's draft branch.
+- **Netlify:** zero config. Netlify sets `NETLIFY=true` and a `CONTEXT` for
+  every build. `CONTEXT` alone is not trusted, because other tools use that
+  name too.
+- **Cloudflare Pages:** not detected on purpose. `CF_PAGES=1` and
+  `CF_PAGES_BRANCH` say which branch is being built, but not which branch is
+  your production branch, so a build cannot tell a preview from production.
+  Pages has separate *Production* and *Preview* variables — add
+  `EDITKRAFT_SOURCE=1` to *Preview* only.
 - **Other hosts / local:** set `EDITKRAFT_SOURCE=1` for the build or dev
-  server the Studio should embed (`EDITKRAFT_SOURCE=1 next dev`).
+  server the Studio should embed (`EDITKRAFT_SOURCE=1 next dev`,
+  `EDITKRAFT_SOURCE=1 vite`).
 - **Keep annotation off most previews:** set `EDITKRAFT_SOURCE=0` for the
   Preview environment and `EDITKRAFT_SOURCE=1` only for the draft branch
   (Vercel supports per-branch preview variables).
@@ -135,6 +160,102 @@ inside the root (`packages/ui/src/hero.tsx`) are annotated too — provided Next
 compiles them from source (`transpilePackages`). Pre-built packages and
 anything under `node_modules` are skipped.
 
+## Vite + React
+
+> **Early.** Tested with the fixture app in
+> [`apps/example-vite`](../apps/example-vite) only (Vite 8, React 19,
+> react-router 7) — build output, dev server with HMR, and the editing
+> protocol in a real browser. Not yet tested on a production site.
+
+For single-page React apps built with Vite, which is what tools such as
+Lovable generate. The annotation rules, the bridge behaviour and the message
+protocol are the same as for Next.js; only the two integration points differ.
+
+```bash
+npm i @editkraft/react
+```
+
+```ts
+// vite.config.ts
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import { editkraftSource } from "@editkraft/react/source/vite";
+
+export default defineConfig({
+  plugins: [editkraftSource(), react()],
+});
+```
+
+```tsx
+// src/main.tsx
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { EditkraftSourceBridge } from "@editkraft/react/source/client";
+import App from "./App";
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <App />
+    <EditkraftSourceBridge studioOrigins={["https://studio.editkraft.com"]} />
+  </StrictMode>,
+);
+```
+
+Import the bridge from `@editkraft/react/source/client`, not from
+`@editkraft/react/source`: the latter imports `next/navigation` and does not
+bundle in a Vite app. `next` is an optional peer dependency — a Vite site does
+not install it.
+
+**The plugin** — `editkraftSource(options?)`
+
+- runs with `enforce: "pre"`, so it sees your original `.tsx`/`.jsx` before the
+  React plugin (its position in the `plugins` array does not matter);
+- works in `vite build` and in the dev server, including HMR;
+- skips `node_modules`, files outside `root`, virtual modules and `?raw` /
+  `?url` imports;
+- returns a real source map for every file it changes. Line numbers never
+  change, but the inserted attributes shift the columns behind them, so
+  breakpoints and stack traces stay exact;
+- is a no-op when annotation is off (see
+  [When annotation is active](#when-annotation-is-active)) — the build output
+  is identical to a build without the plugin.
+
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `root` | `string` | Vite's `root` | Directory that `data-ek-loc` paths are relative to; a relative value is resolved against Vite's `root`. In a monorepo point it at the repository root: `editkraftSource({ root: "../.." })`. |
+| `enabled` | `boolean` | env decision | Force annotation on or off regardless of the environment. |
+
+The decision is read from `process.env` when the config is loaded.
+`EDITKRAFT_SOURCE` in a `.env` file has no effect, because Vite loads those
+files later and only into `import.meta.env`.
+
+**The bridge** — `<EditkraftSourceBridge studioOrigins={…} unwrapImageSrc? />`
+
+- has no router dependency. After the handshake it tracks route changes
+  through the History API: it listens for `popstate` and wraps
+  `history.pushState` / `history.replaceState`. Before the handshake — that is
+  for every regular visitor — the History API is not touched. On unmount the
+  wrappers are removed again; if another script wrapped the methods in the
+  meantime, its chain is left intact and editkraft's part goes silent.
+- reports `ek:git-navigated` one task after the URL changed, so that the new
+  route has usually rendered. Lazy-loaded routes may still be loading at that
+  moment.
+- Hash-only routing (`HashRouter`) is not tracked: the pathname never changes.
+- `unwrapImageSrc(src, img)` is optional. If your site rewrites image URLs
+  (an image CDN or optimizer), return the URL as written in the source so the
+  Studio can find it; return `null` to keep the attribute value. The Next
+  entry point does this for `/_next/image` on its own.
+
+`<Link>` from react-router forwards unknown props to its `<a>`, so link labels
+are annotated just like with `next/link`.
+
+**Hosting.** A single-page app needs the usual rewrite of all paths to
+`index.html` on the preview host, and the preview must allow being framed by
+the Studio (see [Troubleshooting](#troubleshooting)).
+
+**Automatic setup** — `planViteSetupEdits` computes both edits, see
+[below](#vite-planvitesetupedits).
+
 ## Annotation rules
 
 The loader parses each `.tsx`/`.jsx` file with `@babel/parser` and splices
@@ -148,7 +269,7 @@ slashes, line 1-based, column 0-based, both of the opening tag's `<`.
 | --- | --- |
 | Host element (lowercase tag) with a non-empty text child or an expression child — `<h1>Hello</h1>`, `<p>{t("intro")}</p>` | `data-ek-loc` |
 | `<img>` and `<Image>` (by name) | `data-ek-loc`, always |
-| `<Link>` (by name) with text/expression children | `data-ek-loc` (`next/link` forwards it to its `<a>`) |
+| `<Link>` (by name) with text/expression children | `data-ek-loc` (`next/link` and react-router's `Link` forward it to their `<a>`) |
 | Host element with `dangerouslySetInnerHTML` | `data-ek-loc` + `data-ek-rich="1"` |
 | Text assembled from parts: more than one expression child, or text mixed with an expression — `<p>© {year} {name}</p>` | `data-ek-loc` + `data-ek-mixed="1"` |
 | Any other component — `<Button>`, `<motion.div>`, `<Trans>` | not annotated |
@@ -184,7 +305,8 @@ Lifecycle:
    they come from `window.parent`, from an allowed origin, and validate against
    the protocol schema.
 3. On `ek:git-hello` → activates: injects its hover/outline styles and a small
-   label ("Edit text" / "Change image"), answers `ek:git-ready`, and remembers
+   label ("Edit text" / "Change image") that sits above the element (below it
+   when the element is at the top edge of the viewport), answers `ek:git-ready`, and remembers
    the Studio origin in `sessionStorage` (`editkraft:git-studio-origin`). After
    a full reload inside the iframe the bridge re-activates from there right
    away (editing works immediately) but stays silent: `ek:git-ready` is only
@@ -214,6 +336,15 @@ Editing behaviour:
   gets an outline and an explanatory label and never sends an edit.
 - `data-ek-mixed` elements get an outline and an explanatory label, and never
   send an edit.
+- **Content managed elsewhere.** Text that is fetched at runtime (API, CMS,
+  database) has no literal in the repository. The bridge cannot know that, so
+  such an element looks editable at first. When the Studio fails to resolve an
+  edit it answers with `ek:git-mark-unresolvable`: the bridge restores the
+  element and from then on shows "This text is managed elsewhere and can't be
+  changed here" (for images: "This image is managed elsewhere …") instead of
+  the editor. The mark lasts until the page is reloaded and also covers
+  elements with the same `data-ek-loc` and the same content, so it survives a
+  client-side route change and back.
 
 ### Formatted text
 
@@ -271,6 +402,7 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-image-pick` | site → Studio | `editId`, `loc`, `pathname`, `src`, `alt` | An image was clicked; the Studio opens its picker. |
 | `ek:git-image-set` | Studio → site | `editId`, `src` | Swap the displayed image locally. |
 | `ek:git-revert` | Studio → site | `editId` | Undo that edit locally (old text / old formatted text / old image). |
+| `ek:git-mark-unresolvable` | Studio → site | `editIds`, `reason` | These edits have no literal in the source. Undo them locally and show a "managed elsewhere" notice on their elements for the rest of the session. |
 
 Field notes:
 
@@ -297,6 +429,21 @@ Field notes:
   the same original `innerHTML`.
 - `context: { before, after }` is the original text of the previous and next
   annotated simple-text element around the block.
+
+`ek:git-mark-unresolvable`:
+
+- `editIds` — 1 to 200 ids of edits the site reported (`ek:git-text-edit`,
+  `ek:git-rich-edit`, `ek:git-image-pick`). Unknown ids are ignored, so it is
+  safe to send after a reload.
+- `reason` — a short machine-readable string (max. 200 characters), for
+  example `"no-source-literal"`. It is not shown to the editor; the bridge
+  stores it on the element as `data-ek-git-unresolvable="<reason>"`.
+- Every listed edit is reverted, together with any other open edit of the same
+  element. The Studio should drop those edits from its own pending list.
+- The mark applies to the element and to every element with the same
+  `data-ek-loc`, tag and original content (two list rows that render the same
+  value from the same JSX are indistinguishable and equally unresolvable). It
+  is kept in memory only: a reload clears it.
 
 The site never sends file contents, cookies, form values or anything outside
 these fields.
@@ -335,10 +482,37 @@ instead of a broken file.
 The pull-request text the Studio uses is in
 [`docs/setup-pr/PR_BODY.md`](setup-pr/PR_BODY.md).
 
+### Vite: `planViteSetupEdits`
+
+Same contract (pure, idempotent, byte-preserving, re-parsed before it is
+returned), for the two [Vite + React](#vite--react) edits:
+
+```ts
+import { planViteSetupEdits } from "@editkraft/react/source/setup";
+
+const plan = planViteSetupEdits({
+  viteConfigSource, viteConfigPath: "vite.config.ts",
+  entrySource, entryPath: "src/main.tsx", // or src/App.tsx
+  studioOrigin: "https://studio.editkraft.com",
+});
+// plan.viteConfig / plan.entry: edited | unchanged | manual, as above
+// plan.manual: true if any file needs a manual step
+```
+
+| File | Handled automatically | Falls back to `manual` |
+| --- | --- | --- |
+| Vite config (`.ts`, `.mts`, `.js`, `.mjs`) | `export default defineConfig({ plugins: [react()] })`; the function form `defineConfig(({ mode }) => ({ … }))`, also `async` and with a block body that has exactly one `return { … }`; a bare `export default { … }`; `… satisfies UserConfig` / `as`; a top-level constant (`const config = defineConfig({ … }); export default config`); `plugins: [ … ].filter(Boolean)`. `editkraftSource()` becomes the first entry of the `plugins` array. | no default export, CommonJS (`module.exports`, `.cjs`), `mergeConfig(…)`, several `return`s or a returned local variable, no `plugins` key, `plugins` that is not an array literal, syntax errors, the name `editkraftSource` already in use |
+| Entry (`.tsx`, `.jsx`, `.js`) | the JSX passed to `createRoot(…).render(…)`, `ReactDOM.render(…)` or `hydrateRoot(…)`; otherwise the single JSX `return` of the default-exported function component (`return null` branches are ignored). The bridge becomes the last child of the outermost wrapper when that is a fragment, a host element, `StrictMode`, `Suspense`, a router (`BrowserRouter`, `HashRouter`, `MemoryRouter`, `Router`) or a component whose name ends in `Provider`. Any other root (`<App />`, `<Routes>…`, an unknown wrapper) is wrapped in a fragment together with the bridge, because it may not accept extra children. | several `render` calls, several JSX `return`s, a conditional or computed return value, class components, no default export and no `render` call, `.ts` files, syntax errors, `EditkraftSourceBridge` already imported or rendered in an unexpected way |
+
+Pass **one** entry file. `src/main.tsx` is the better choice when both exist:
+the bridge needs no router context and ends up outside your app component.
+
 ## Removing editkraft
 
-1. Unwrap the config: `export default nextConfig;` and delete the import.
-2. Delete `<EditkraftSourceBridge … />` and its import from the root layout.
+1. Unwrap the config: `export default nextConfig;` and delete the import
+   (Vite: remove `editkraftSource()` from `plugins`).
+2. Delete `<EditkraftSourceBridge … />` and its import from the root layout
+   (Vite: from `src/main.tsx`).
 3. `npm uninstall @editkraft/react`.
 
 There is nothing else: no database, no routes, no environment variables, no
@@ -350,7 +524,9 @@ generated files. Commits the Studio made are ordinary commits in your history.
 The preview was built without annotation. View source and search for
 `data-ek-loc`. If it is missing: is the deployment a Vercel *preview* (not
 production)? Is `EDITKRAFT_SOURCE=0` set somewhere? Is the config actually
-exported through `withEditkraftSource`? On other hosts set `EDITKRAFT_SOURCE=1`.
+exported through `withEditkraftSource` (Vite: is `editkraftSource()` in
+`plugins`)? Vercel and Netlify previews are detected; on Cloudflare Pages and
+other hosts set `EDITKRAFT_SOURCE=1` for the preview build.
 
 **The preview stays blank in the Studio.**
 Your site forbids framing. Allow the Studio for preview deployments:
@@ -368,7 +544,17 @@ Check, in this order: is it rendered by a host element (not passed as a prop to
 a component)? Does the element contain other elements (then edit the inner
 ones)? Is it marked `data-ek-mixed` (assembled)? Is it `data-ek-rich`
 (formatted) with markup outside the [allowlist](#formatted-text)?
-Does it come from a CMS/API at runtime?
+Does it come from a CMS/API at runtime? Then it has no literal in the
+repository; after the first attempt it is labelled "This text is managed
+elsewhere and can't be changed here".
+
+**`Cannot find module 'next/navigation'` in a Vite app.**
+Import the bridge from `@editkraft/react/source/client`, not from
+`@editkraft/react/source`.
+
+**Vite: `EDITKRAFT_SOURCE=1` in `.env` does nothing.**
+The plugin reads `process.env` when the config loads. Set the variable in the
+host's build environment or on the command line.
 
 **Paths in `data-ek-loc` do not match the repository.**
 Monorepo: set [`root`](#monorepos-the-root-option) to the repository root.

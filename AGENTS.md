@@ -15,7 +15,8 @@ Claude-Code-Skill. Veröffentlicht als npm-Pakete unter dem Scope `@editkraft`.
 - **Git-Modus (aktueller Weg, early access):** Das GitHub-Repo der Site bleibt
   Single Source of Truth. Die Site braucht nur `withEditkraftSource` (Next-Config,
   annotiert JSX auf Preview-Builds mit `data-ek-loc`) und `<EditkraftSourceBridge>`
-  (Root-Layout). Das Studio committet Edits auf einen Draft-Branch. Code:
+  (Root-Layout). Vite + React (früh): `editkraftSource()` aus `source/vite` und die
+  routerunabhängige Bridge aus `source/client`. Das Studio committet Edits auf einen Draft-Branch. Code:
   `packages/react/src/source/**`, Protokoll `ek:git-*` in `packages/schema`,
   Referenz: `docs/GIT-MODE.md`.
 - **Classic-Modus (Legacy, für Bestandsseiten weiter unterstützt):** Blöcke mit
@@ -56,6 +57,7 @@ packages/react   @editkraft/react   – Git-Modus (source/*: Loader, Bridge, Set
 packages/cli     editkraft          – npx editkraft init | doctor | scan | update (nur Classic)
 skills/editkraft Claude-Code-Skill
 apps/example      Next.js-Testbett (nicht published); /git-mode = Fixture für den Loader
+apps/example-vite Vite + React + react-router-Fixture für den Git-Modus (nicht published)
 docs/             GIT-MODE.md, setup-pr/, ROADMAP.md, DECISIONS.md, CONTRACT.md,
                   MIGRATE.md (Classic-Playbook, Legacy)
 ```

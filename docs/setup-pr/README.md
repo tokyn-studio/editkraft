@@ -22,3 +22,15 @@ Suggested flow for the caller:
 5. Add `@editkraft/react` to the `dependencies` of the Next app's
    `package.json` and update the lockfile — `planSetupEdits` does not touch
    either.
+
+## Vite + React sites
+
+Same flow with `planViteSetupEdits` from the same entry point
+([source](../../packages/react/src/source/setup-vite.ts),
+[tests](../../packages/react/src/source/setup-vite.test.ts),
+[reference](../GIT-MODE.md#vite-planvitesetupedits)): read the Vite config
+(`vite.config.ts|mts|js|mjs`) and one entry file (`src/main.tsx`, falling back
+to `src/App.tsx`), commit `plan.viteConfig` and `plan.entry`. `PR_BODY.md` is
+worded for Next.js; for a Vite site replace the two file rows with "adds
+`editkraftSource()` to `plugins`" and "renders `<EditkraftSourceBridge … />`
+next to the root component".

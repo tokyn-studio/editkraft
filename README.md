@@ -1,6 +1,6 @@
 # editkraft
 
-**Client editing for Next.js sites that live in Git.**
+**Client editing for Next.js sites that live in Git** (Vite + React: early).
 [editkraft.com](https://editkraft.com) · [Docs](https://editkraft.com/docs) · [Developer reference](docs/GIT-MODE.md)
 
 ![status](https://img.shields.io/badge/git%20mode-early%20access-orange)
@@ -81,8 +81,17 @@ annotation switches on for preview deployments and stays off in production.
 | unset / other | `preview` | **on** |
 | unset / other | `production`, `development`, unset | **off** |
 
-Not on Vercel? Set `EDITKRAFT_SOURCE=1` for the build that serves your draft
-branch. Details, options and monorepos: [`docs/GIT-MODE.md`](docs/GIT-MODE.md).
+Netlify deploy previews and branch deploys are detected the same way
+(`NETLIFY=true` with `CONTEXT=deploy-preview` or `branch-deploy`). On
+Cloudflare Pages and any other host, set `EDITKRAFT_SOURCE=1` for the build
+that serves your draft branch. Details, options and monorepos:
+[`docs/GIT-MODE.md`](docs/GIT-MODE.md).
+
+**Vite + React (early).** A Vite plugin and a router-agnostic bridge exist for
+single-page React apps, such as the ones Lovable generates:
+`editkraftSource()` from `@editkraft/react/source/vite` in `plugins`, and
+`<EditkraftSourceBridge>` from `@editkraft/react/source/client` next to your
+root component. See [Vite + React](docs/GIT-MODE.md#vite--react).
 
 ## What the package does — and does not do
 
@@ -130,16 +139,21 @@ branch. Details, options and monorepos: [`docs/GIT-MODE.md`](docs/GIT-MODE.md).
 
 ## Compatibility
 
-| | Tested |
-| --- | --- |
-| Next.js | 15.5 and 16, App Router |
-| Bundler | Turbopack and webpack, on both versions |
-| React | 19 |
-| Node | ≥ 20 |
+| Framework | Status | Tested with |
+| --- | --- | --- |
+| Next.js (App Router) | **tested** — on a real site | Next 15.5 and 16, Turbopack and webpack on both, React 19 |
+| Vite + React | **early** — tested with the fixture app in this repository only | Vite 8, React 19, react-router 7 ([`apps/example-vite`](apps/example-vite)): build, dev server with HMR, editing in a real browser |
+| Next.js Pages Router | not supported | — |
+| Remix / React Router framework mode, Astro, Gatsby, Vue, Svelte, plain HTML | not supported | — |
 
-The peer range is wider (`next >= 14`, `react >= 18`); versions outside the
-table are expected to work but are not part of the test matrix. The Pages
-Router is not supported.
+Node ≥ 20. The peer range is wider (`react >= 18`, and `next >= 14` where Next
+is used); versions outside the table are expected to work but are not part of
+the test matrix. `next` is an optional peer dependency: a Vite site does not
+need it.
+
+Preview hosts: Vercel and Netlify previews switch annotation on by themselves;
+Cloudflare Pages and every other host need `EDITKRAFT_SOURCE=1` on the preview
+build.
 
 ## Limitations
 
@@ -156,7 +170,9 @@ Router is not supported.
 - **`dangerouslySetInnerHTML` is only detected when set directly on a host
   element** — not when a wrapper component applies it.
 - Text that comes from a CMS, an API or a database at runtime is located at the
-  JSX that renders it, not at its data source, and cannot be committed.
+  JSX that renders it, not at its data source, and cannot be committed. It
+  looks editable until the first attempt; then the Studio marks it and the
+  preview shows "This text is managed elsewhere and can't be changed here".
 - `.tsx` and `.jsx` files inside the project root only; `node_modules` is never
   touched.
 
