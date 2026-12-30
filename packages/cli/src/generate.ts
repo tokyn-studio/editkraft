@@ -1,4 +1,4 @@
-import { migrationSql, i18nMigration, globalsMigration, symbolsMigration, collectionsMigration } from "./templates/migration";
+import { ekMigrations } from "@editkraft/schema";
 import {
   DEFAULT_LOCALE,
   editkraftConfig,
@@ -25,18 +25,34 @@ export interface GenerateOptions {
 }
 
 /**
- * Increments a fixed-width `YYYYMMDDHHMMSS` timestamp by one.
+ * Adds `offset` to a fixed-width `YYYYMMDDHHMMSS` timestamp.
  *
- * The i18n migration needs a version strictly greater than the init
- * migration's: Supabase keys `schema_migrations` on the version prefix
- * (same version = collision) and applies files in filename-sort order —
- * with an identical timestamp, `_editkraft_i18n` would sort BEFORE
- * `_editkraft_init` and run against a table that does not exist yet.
- * A plain +1 on the numeric string is sufficient here: the result only
- * has to be unique and sort after the original, not be a valid wall time.
+ * Every migration needs a version strictly greater than its predecessor's:
+ * Supabase keys `schema_migrations` on the version prefix (same version =
+ * collision) and applies files in filename-sort order — with an identical
+ * timestamp, `_editkraft_i18n` would sort BEFORE `_editkraft_init` and run
+ * against a table that does not exist yet. A plain +n on the numeric string
+ * is sufficient here: the result only has to be unique and sort after the
+ * original, not be a valid wall time.
  */
-function incrementTimestamp(timestamp: string): string {
-  return String(BigInt(timestamp) + 1n).padStart(timestamp.length, "0");
+function offsetTimestamp(timestamp: string, offset: number): string {
+  return String(BigInt(timestamp) + BigInt(offset)).padStart(timestamp.length, "0");
+}
+
+/**
+ * Die ek_-Migrationen als Dateien. Einzige Quelle ist `ekMigrations()` aus
+ * @editkraft/schema (Reihenfolge + Namens-Suffixe sind Teil des Contracts) —
+ * das CLI führt bewusst KEINE eigene Liste, damit eine neue Migration im
+ * Schema-Paket nie wieder vergessen werden kann. Jede Migration bekommt
+ * init-Timestamp + Index, bleibt also eine eigene Datei, die bestehende
+ * Installationen additiv nachziehen (ein erneutes `editkraft init` verwendet
+ * den vorhandenen init-Timestamp wieder und ergänzt nur fehlende Dateien).
+ */
+function migrationFiles(timestamp: string): FileSpec[] {
+  return ekMigrations({ defaultLocale: DEFAULT_LOCALE }).map((migration, index) => ({
+    path: `supabase/migrations/${offsetTimestamp(timestamp, index)}_${migration.name}.sql`,
+    content: migration.sql,
+  }));
 }
 
 /**
@@ -46,34 +62,7 @@ function incrementTimestamp(timestamp: string): string {
 export function generateFiles(options: GenerateOptions): FileSpec[] {
   const base = options.srcDir ? "src/" : "";
   return [
-    {
-      path: `supabase/migrations/${options.timestamp}_editkraft_init.sql`,
-      content: migrationSql(),
-    },
-    {
-      // Ships as a SECOND, separate migration so existing installations can
-      // apply the i18n contract independently of the init migration.
-      // One second later than init so it sorts (and applies) after it.
-      path: `supabase/migrations/${incrementTimestamp(options.timestamp)}_editkraft_i18n.sql`,
-      content: i18nMigration(DEFAULT_LOCALE),
-    },
-    {
-      // Third, separate migration (Site-Globals) — same reasoning: existing
-      // installations pick it up additively; +2s so it sorts after i18n.
-      path: `supabase/migrations/${incrementTimestamp(incrementTimestamp(options.timestamp))}_editkraft_globals.sql`,
-      content: globalsMigration(),
-    },
-    {
-      // Fourth migration: reserved Symbols table (Roadmap 2.4, unused in v1);
-      // +3s so it sorts after globals.
-      path: `supabase/migrations/${incrementTimestamp(incrementTimestamp(incrementTimestamp(options.timestamp)))}_editkraft_symbols.sql`,
-      content: symbolsMigration(),
-    },
-    {
-      // Fifth migration (Collections) — +4s so it sorts after symbols.
-      path: `supabase/migrations/${incrementTimestamp(incrementTimestamp(incrementTimestamp(incrementTimestamp(options.timestamp))))}_editkraft_collections.sql`,
-      content: collectionsMigration(DEFAULT_LOCALE),
-    },
+    ...migrationFiles(options.timestamp),
     { path: "editkraft.config.ts", content: editkraftConfig() },
     { path: `${base}blocks/registry.ts`, content: registryTs() },
     { path: `${base}blocks/Hero.tsx`, content: heroComponent() },

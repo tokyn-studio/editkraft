@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { ekMigrations } from "@editkraft/schema";
 import { generateFiles } from "./generate";
+import { DEFAULT_LOCALE } from "./templates/project";
 
 const FIXED = "20260101000000";
 
@@ -14,6 +16,7 @@ describe("generateFiles", () => {
       "supabase/migrations/20260101000002_editkraft_globals.sql",
       "supabase/migrations/20260101000003_editkraft_symbols.sql",
       "supabase/migrations/20260101000004_editkraft_collections.sql",
+      "supabase/migrations/20260101000005_editkraft_collection_item_history.sql",
       "editkraft.config.ts",
       "blocks/registry.ts",
       "blocks/Hero.tsx",
@@ -23,6 +26,25 @@ describe("generateFiles", () => {
       "app/[...slug]/page.tsx",
       ".env.editkraft.example",
     ]);
+  });
+
+  it("schreibt exakt die Migrationen aus ekMigrations() (kein Drift zum Schema-Paket)", () => {
+    // Regression: schema 0.11 brachte eine sechste Migration, die das CLI
+    // nicht kannte. Die Liste wird jetzt aus ekMigrations() abgeleitet —
+    // dieser Test schlägt fehl, sobald beide Seiten auseinanderlaufen.
+    const generated = generateFiles({ srcDir: false, timestamp: FIXED })
+      .filter((f) => f.path.startsWith("supabase/migrations/"))
+      .map((f) => ({
+        name: f.path.split("/").pop()!.replace(/^\d+_/, "").replace(/\.sql$/, ""),
+        sql: f.content,
+      }));
+    expect(generated).toEqual(ekMigrations({ defaultLocale: DEFAULT_LOCALE }));
+    // Dateinamen-Sortierung (= Anwendungsreihenfolge) entspricht der Contract-Reihenfolge.
+    const paths = generateFiles({ srcDir: false, timestamp: FIXED })
+      .map((f) => f.path)
+      .filter((p) => p.startsWith("supabase/migrations/"));
+    expect([...paths].sort()).toEqual(paths);
+    expect(new Set(paths).size).toBe(paths.length);
   });
 
   it("legt Blöcke und Routen unter src/ ab, wenn srcDir", () => {

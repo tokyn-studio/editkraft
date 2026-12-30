@@ -569,5 +569,34 @@ create policy "ek public reads published collection items"
   to anon, authenticated
   using (published_data is not null);
 ",
+  "supabase/migrations/20260101000005_editkraft_collection_item_history.sql": "-- Editkraft collection-item SEO + history: mirrors ek_pages/ek_page_versions
+-- for ek_collection_items. Additive; safe to run on existing installations.
+
+-- ---------------------------------------------------------------------------
+-- ek_collection_items.meta (SEO title/description/…, same shape as ek_pages.meta)
+-- ---------------------------------------------------------------------------
+alter table public.ek_collection_items
+  add column if not exists meta jsonb not null default '{}'::jsonb;
+
+-- ---------------------------------------------------------------------------
+-- ek_collection_item_versions (append-only; every save is a new version).
+-- Studio-internal only — the public renderer reads published_data directly,
+-- never this table, so it gets no anon/authenticated grant or policy.
+-- ---------------------------------------------------------------------------
+create table if not exists public.ek_collection_item_versions (
+  id uuid primary key default gen_random_uuid(),
+  item_id uuid not null references public.ek_collection_items (id) on delete cascade,
+  data jsonb not null,
+  created_by uuid,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists ek_collection_item_versions_item_id_idx
+  on public.ek_collection_item_versions (item_id);
+
+alter table public.ek_collection_item_versions enable row level security;
+
+grant all on public.ek_collection_item_versions to service_role;
+",
 }
 `;
