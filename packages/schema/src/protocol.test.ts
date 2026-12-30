@@ -173,6 +173,22 @@ describe("Git-Modus-Messages", () => {
     ).toBeNull();
   });
 
+  it("occurrence und context sind optional und werden validiert", () => {
+    const full = createMessage("ek:git-text-edit", {
+      ...edit,
+      occurrence: { index: 1, total: 3 },
+      context: { before: null, after: "Next" },
+    });
+    expect(parseMessage(full)).toEqual(full);
+    // ohne die Felder weiterhin gültig (ältere Runtime)
+    expect(parseMessage(createMessage("ek:git-text-edit", edit))).not.toBeNull();
+    expect(parseMessage({ ...full, occurrence: { index: -1, total: 3 } })).toBeNull();
+    expect(parseMessage({ ...full, occurrence: { index: 0, total: 0 } })).toBeNull();
+    expect(parseMessage({ ...full, occurrence: { index: 0 } })).toBeNull();
+    expect(parseMessage({ ...full, context: { before: "a" } })).toBeNull();
+    expect(parseMessage({ ...full, context: { before: 1, after: null } })).toBeNull();
+  });
+
   it("verwirft unvollständige oder falsch getypte Payloads", () => {
     const env = { channel: PROTOCOL_CHANNEL, v: PROTOCOL_VERSION };
     expect(parseMessage({ ...env, type: "ek:git-ready", pathname: "/" })).toBeNull();

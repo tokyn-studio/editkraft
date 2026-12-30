@@ -147,7 +147,15 @@ export const ekGitNavigatedMessage = z.object({
 export type EkGitNavigatedMessage = z.infer<typeof ekGitNavigatedMessage>;
 
 /** Site → Studio: Text wurde inline geändert. `oldText`/`newText` sind der
- *  gerenderte Text (innerText-artig, Whitespace normalisiert). */
+ *  gerenderte Text (innerText-artig, Whitespace normalisiert).
+ *
+ *  Optionale Hilfen, um mehrdeutige Treffer im Quelltext aufzulösen (beide zum
+ *  Zeitpunkt des Edit-Starts ermittelt, also vor der Textänderung):
+ *  - `occurrence`: nullbasierte Position des Elements unter allen annotierten
+ *    "simple text"-Elementen der Seite mit demselben normalisierten Originaltext
+ *    (Dokumentreihenfolge) und deren Gesamtzahl.
+ *  - `context`: normalisierter Originaltext (max. 80 Zeichen) des vorherigen /
+ *    nächsten annotierten "simple text"-Elements; `null` am Seitenanfang/-ende. */
 export const ekGitTextEditMessage = z.object({
   ...base,
   type: z.literal("ek:git-text-edit"),
@@ -157,6 +165,18 @@ export const ekGitTextEditMessage = z.object({
   oldText: z.string(),
   newText: z.string(),
   tag: z.string(),
+  occurrence: z
+    .object({
+      index: z.number().int().nonnegative(),
+      total: z.number().int().positive(),
+    })
+    .optional(),
+  context: z
+    .object({
+      before: z.string().nullable(),
+      after: z.string().nullable(),
+    })
+    .optional(),
 });
 export type EkGitTextEditMessage = z.infer<typeof ekGitTextEditMessage>;
 
