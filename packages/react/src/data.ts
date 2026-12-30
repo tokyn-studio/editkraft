@@ -210,9 +210,26 @@ export interface CollectionItem {
   data: Record<string, unknown>;
   publishedAt: string | null;
   sortOrder: number | null;
+  /**
+   * SEO meta of the item (`title`, `description`, `ogImage`, `noindex`, …) —
+   * same shape as a page's `meta`. Always an object: `{}` when nothing is set
+   * or the site has not applied the `editkraft_collection_item_history`
+   * migration yet (the `meta` column is missing there).
+   */
+  meta: PageMeta;
 }
 
-export interface CollectionListOptions {
+/** Shared cache switch of the collection loaders. */
+interface CollectionCacheOptions {
+  /**
+   * `false` skips the `unstable_cache` wrapper and always reads fresh from
+   * Supabase. Default: cached and bound to `collectionTag(slug)`, which the
+   * revalidate handler invalidates on publish (like pages and globals).
+   */
+  cache?: boolean;
+}
+
+export interface CollectionListOptions extends CollectionCacheOptions {
   /**
    * BCP-47 locale to load. Without it, the lookup is NOT narrowed by locale —
    * on a multi-locale site the list then contains every locale's items.
@@ -232,7 +249,7 @@ export interface CollectionListOptions {
 }
 
 /** Options for `getCollectionItem` — same locale contract as `loadPublishedPage`. */
-export interface CollectionItemOptions {
+export interface CollectionItemOptions extends CollectionCacheOptions {
   /**
    * BCP-47 locale to load. Without it, rows are ordered by `locale` ascending
    * and the first is taken deterministically (same legacy no-locale semantics
@@ -243,7 +260,31 @@ export interface CollectionItemOptions {
   defaultLocale?: string;
 }
 
-const COLLECTION_ITEM_SELECT = "id, slug, locale, published_data, published_at, sort_order";
+/** Select ohne `meta` — der Stand vor der collection-item-history-Migration. */
+const COLLECTION_ITEM_SELECT_LEGACY = "id, slug, locale, published_data, published_at, sort_order";
+const COLLECTION_ITEM_SELECT = `${COLLECTION_ITEM_SELECT_LEGACY}, meta`;
+
+type QueryResult<T> = { data: T | null; error: { code?: string; message: string } | null };
+
+/**
+ * Führt eine Item-Query zuerst MIT `meta` aus und wiederholt sie ohne, wenn
+ * die Spalte fehlt (Postgres 42703 „undefined_column"). So bleiben Sites, die
+ * die Migration `editkraft_collection_item_history` noch nicht eingespielt
+ * haben, unverändert lauffähig — sie bekommen `meta: {}` statt eines Fehlers.
+ */
+async function withMetaFallback<T>(
+  run: (select: string) => PromiseLike<QueryResult<T>>,
+): Promise<QueryResult<T>> {
+  const result = await run(COLLECTION_ITEM_SELECT);
+  if (result.error && isMissingMetaColumn(result.error)) {
+    return run(COLLECTION_ITEM_SELECT_LEGACY);
+  }
+  return result;
+}
+
+function isMissingMetaColumn(error: { code?: string; message: string }): boolean {
+  return error.code === "42703" && /\bmeta\b/.test(error.message);
+}
 
 function collectionError(slug: string, message: string): EditkraftError {
   return new EditkraftError(
@@ -275,11 +316,12 @@ function selectPublishedItems(
   supabase: SupabaseClient,
   collectionId: string,
   options: CollectionListOptions,
-  locale?: string,
+  locale: string | undefined,
+  select: string,
 ) {
   let query = supabase
     .from("ek_collection_items")
-    .select(COLLECTION_ITEM_SELECT)
+    .select(select)
     .eq("collection_id", collectionId)
     .not("published_data", "is", null);
   if (locale) query = query.eq("locale", locale);
@@ -306,6 +348,7 @@ function rowToCollectionItem(row: Record<string, unknown>): CollectionItem {
     data: (row.published_data ?? {}) as Record<string, unknown>,
     publishedAt: (row.published_at as string | null) ?? null,
     sortOrder: (row.sort_order as number | null) ?? null,
+    meta: (row.meta ?? {}) as PageMeta,
   };
 }
 
@@ -324,15 +367,42 @@ export async function getCollection(
   slug: string,
   options: CollectionListOptions = {},
 ): Promise<CollectionItem[]> {
+  if (options.cache === false) return getCollectionUncached(supabase, slug, options);
+  // An den Collection-Tag binden (wie Seiten/Globals): ohne Tag bliebe eine
+  // statisch gerenderte Blog-Route nach dem Publish bis zum nächsten Deploy
+  // eingefroren. Alle ergebnisrelevanten Optionen gehören in den Cache-Key.
+  const { unstable_cache } = await import("next/cache");
+  return unstable_cache(
+    () => getCollectionUncached(supabase, slug, options),
+    [
+      "editkraft:collection",
+      slug,
+      options.locale ?? "",
+      options.defaultLocale ?? "",
+      String(options.limit ?? ""),
+      options.order ? `${options.order.column}:${options.order.ascending ?? true}` : "",
+    ],
+    { tags: [collectionTag(slug)] },
+  )();
+}
+
+async function getCollectionUncached(
+  supabase: SupabaseClient,
+  slug: string,
+  options: CollectionListOptions,
+): Promise<CollectionItem[]> {
   const collectionId = await collectionIdBySlug(supabase, slug);
   if (!collectionId) return [];
 
-  let { data, error } = await selectPublishedItems(
-    supabase,
-    collectionId,
-    options,
-    options.locale,
-  );
+  const list = (locale: string | undefined) =>
+    withMetaFallback<Record<string, unknown>[]>(
+      (select) =>
+        selectPublishedItems(supabase, collectionId, options, locale, select) as PromiseLike<
+          QueryResult<Record<string, unknown>[]>
+        >,
+    );
+
+  let { data, error } = await list(options.locale);
   if (error) throw collectionError(slug, error.message);
 
   if (
@@ -341,18 +411,11 @@ export async function getCollection(
     options.defaultLocale &&
     options.locale !== options.defaultLocale
   ) {
-    const fallback = await selectPublishedItems(
-      supabase,
-      collectionId,
-      options,
-      options.defaultLocale,
-    );
-    data = fallback.data;
-    error = fallback.error;
+    ({ data, error } = await list(options.defaultLocale));
     if (error) throw collectionError(slug, error.message);
   }
 
-  return ((data ?? []) as Record<string, unknown>[]).map(rowToCollectionItem);
+  return (data ?? []).map(rowToCollectionItem);
 }
 
 /**
@@ -364,11 +427,12 @@ function selectPublishedItemBySlug(
   supabase: SupabaseClient,
   collectionId: string,
   itemSlug: string,
-  locale?: string,
+  locale: string | undefined,
+  select: string,
 ) {
   let query = supabase
     .from("ek_collection_items")
-    .select(COLLECTION_ITEM_SELECT)
+    .select(select)
     .eq("collection_id", collectionId)
     .eq("slug", itemSlug)
     .not("published_data", "is", null);
@@ -392,15 +456,42 @@ export async function getCollectionItem(
   itemSlug: string,
   options: CollectionItemOptions = {},
 ): Promise<CollectionItem | null> {
+  if (options.cache === false) {
+    return getCollectionItemUncached(supabase, collectionSlug, itemSlug, options);
+  }
+  // Gleicher Tag wie die Liste: ein Item-Publish invalidiert Liste und Detail.
+  const { unstable_cache } = await import("next/cache");
+  return unstable_cache(
+    () => getCollectionItemUncached(supabase, collectionSlug, itemSlug, options),
+    [
+      "editkraft:collection-item",
+      collectionSlug,
+      itemSlug,
+      options.locale ?? "",
+      options.defaultLocale ?? "",
+    ],
+    { tags: [collectionTag(collectionSlug)] },
+  )();
+}
+
+async function getCollectionItemUncached(
+  supabase: SupabaseClient,
+  collectionSlug: string,
+  itemSlug: string,
+  options: CollectionItemOptions,
+): Promise<CollectionItem | null> {
   const collectionId = await collectionIdBySlug(supabase, collectionSlug);
   if (!collectionId) return null;
 
-  let { data, error } = await selectPublishedItemBySlug(
-    supabase,
-    collectionId,
-    itemSlug,
-    options.locale,
-  );
+  const one = (locale: string | undefined) =>
+    withMetaFallback<Record<string, unknown>>(
+      (select) =>
+        selectPublishedItemBySlug(supabase, collectionId, itemSlug, locale, select) as PromiseLike<
+          QueryResult<Record<string, unknown>>
+        >,
+    );
+
+  let { data, error } = await one(options.locale);
   if (error) throw collectionError(collectionSlug, error.message);
 
   if (
@@ -409,23 +500,24 @@ export async function getCollectionItem(
     options.defaultLocale &&
     options.locale !== options.defaultLocale
   ) {
-    const fallback = await selectPublishedItemBySlug(
-      supabase,
-      collectionId,
-      itemSlug,
-      options.defaultLocale,
-    );
-    data = fallback.data;
-    error = fallback.error;
+    ({ data, error } = await one(options.defaultLocale));
     if (error) throw collectionError(collectionSlug, error.message);
   }
 
-  return data ? rowToCollectionItem(data as Record<string, unknown>) : null;
+  return data ? rowToCollectionItem(data) : null;
 }
 
 /** ISR cache tag for a page. The revalidate handler invalidates exactly this tag. */
 export function pageTag(slug: string): string {
   return `editkraft:page:${slug}`;
+}
+
+/**
+ * ISR cache tag for a collection (list AND items). The revalidate handler
+ * invalidates it when an item of the collection is published.
+ */
+export function collectionTag(slug: string): string {
+  return `editkraft:collection:${slug}`;
 }
 
 /** ISR cache tag for the site globals (invalidated on globals publish). */

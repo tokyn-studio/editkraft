@@ -12,6 +12,7 @@ import {
   getCollectionItem,
   pageTag,
   globalsTag,
+  collectionTag,
   getAlternateLocales,
 } from "./data";
 import { EditkraftSchemaError, EditkraftError } from "./errors";
@@ -680,6 +681,7 @@ describe("getCollection", () => {
       data: { title: "Hallo Welt", body: "<p>Publiziert</p>" },
       publishedAt: "2026-07-01T00:00:00Z",
       sortOrder: null,
+      meta: {},
     });
     // data ist der published-Snapshot, nie draft_data.
     expect(items.some((i) => JSON.stringify(i.data).includes("Draft"))).toBe(false);
@@ -762,6 +764,7 @@ describe("getCollectionItem", () => {
       data: { title: "Hallo Welt", body: "<p>Publiziert</p>" },
       publishedAt: "2026-07-01T00:00:00Z",
       sortOrder: null,
+      meta: {},
     });
   });
 
@@ -818,6 +821,110 @@ describe("getCollectionItem", () => {
     await expect(getCollection(supabase, "blog")).rejects.toMatchObject({
       code: "CONTENT_INVALID",
     });
+  });
+});
+
+/**
+ * Wie `fakeCollectionsDb`, aber `ek_collection_items` kennt die Spalte `meta`
+ * NICHT (Site ohne `editkraft_collection_item_history`-Migration): jeder
+ * select, der `meta` anfragt, scheitert wie bei PostgREST mit 42703.
+ */
+function fakeCollectionsDbWithoutMeta(
+  tables: Record<string, Record<string, unknown>[]>,
+  selects: string[] = [],
+): SupabaseClient {
+  const inner = fakeCollectionsDb(tables);
+  return {
+    from(table: string) {
+      const builder = inner.from(table) as unknown as Record<string, unknown>;
+      if (table !== "ek_collection_items") return builder as never;
+      const failing = { code: "42703", message: "column ek_collection_items.meta does not exist" };
+      builder.select = (cols: string) => {
+        selects.push(cols);
+        if (/\bmeta\b/.test(cols)) {
+          builder.maybeSingle = async () => ({ data: null, error: failing });
+          builder.then = (resolve: (v: { data: unknown; error: unknown }) => void) =>
+            resolve({ data: null, error: failing });
+        }
+        return builder;
+      };
+      return builder as never;
+    },
+  } as unknown as SupabaseClient;
+}
+
+describe("Collections — SEO-meta", () => {
+  const seo = { title: "SEO-Titel", description: "Beschreibung", ogImage: "/og.png", noindex: true };
+  const withMeta = blogItems.map((i) => (i.id === "i1" ? { ...i, meta: seo } : { ...i, meta: null }));
+  const db = () =>
+    fakeCollectionsDb({ ek_collections: [blogCollection], ek_collection_items: withMeta });
+
+  it("getCollectionItem liefert meta des Items", async () => {
+    const item = await getCollectionItem(db(), "blog", "hello-world", { locale: "de" });
+    expect(item?.meta).toEqual(seo);
+  });
+
+  it("getCollection liefert meta je Item, {} wenn nichts gepflegt ist", async () => {
+    const items = await getCollection(db(), "blog", { locale: "de" });
+    expect(items.find((i) => i.slug === "hello-world")?.meta).toEqual(seo);
+    expect(items.find((i) => i.slug === "second-post")?.meta).toEqual({});
+  });
+
+  it("Site ohne meta-Spalte (Migration fehlt): fällt auf den alten Select zurück, meta = {}", async () => {
+    const selects: string[] = [];
+    const supabase = fakeCollectionsDbWithoutMeta(
+      { ek_collections: [blogCollection], ek_collection_items: blogItems },
+      selects,
+    );
+
+    const item = await getCollectionItem(supabase, "blog", "hello-world", { locale: "de" });
+    expect(item?.data.title).toBe("Hallo Welt");
+    expect(item?.meta).toEqual({});
+
+    const items = await getCollection(supabase, "blog", { locale: "de" });
+    expect(items).toHaveLength(3);
+    expect(items.every((i) => JSON.stringify(i.meta) === "{}")).toBe(true);
+    // Erst mit meta versucht, dann ohne wiederholt.
+    expect(selects.some((c) => /\bmeta\b/.test(c))).toBe(true);
+    expect(selects.some((c) => !/\bmeta\b/.test(c))).toBe(true);
+  });
+});
+
+describe("Collections — ISR-Tags", () => {
+  const db = () =>
+    fakeCollectionsDb({ ek_collections: [blogCollection], ek_collection_items: blogItems });
+
+  it("collectionTag ist stabil", () => {
+    expect(collectionTag("blog")).toBe("editkraft:collection:blog");
+  });
+
+  it("bindet getCollection an collectionTag(slug); Optionen sind Teil des Cache-Keys", async () => {
+    cacheCalls.length = 0;
+    await getCollection(db(), "blog", { locale: "de", limit: 2 });
+    await getCollection(db(), "blog", { locale: "en" });
+    const calls = cacheCalls.filter((c) => c.keyParts[0] === "editkraft:collection");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.tags).toEqual([collectionTag("blog")]);
+    expect(JSON.stringify(calls[0]!.keyParts)).not.toBe(JSON.stringify(calls[1]!.keyParts));
+  });
+
+  it("bindet getCollectionItem an collectionTag(collectionSlug); Item/Locale im Cache-Key", async () => {
+    cacheCalls.length = 0;
+    await getCollectionItem(db(), "blog", "hello-world", { locale: "de" });
+    await getCollectionItem(db(), "blog", "second-post", { locale: "de" });
+    const calls = cacheCalls.filter((c) => c.keyParts[0] === "editkraft:collection-item");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.tags).toEqual([collectionTag("blog")]);
+    expect(JSON.stringify(calls[0]!.keyParts)).not.toBe(JSON.stringify(calls[1]!.keyParts));
+  });
+
+  it("cache: false umgeht unstable_cache (immer frisch lesen)", async () => {
+    cacheCalls.length = 0;
+    const items = await getCollection(db(), "blog", { locale: "de", cache: false });
+    const item = await getCollectionItem(db(), "blog", "hello-world", { locale: "de", cache: false });
+    expect(items).toHaveLength(3);
+    expect(item?.slug).toBe("hello-world");
+    expect(cacheCalls).toHaveLength(0);
   });
 });
 

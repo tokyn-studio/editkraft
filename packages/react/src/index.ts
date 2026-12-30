@@ -21,6 +21,7 @@ export {
   getCollectionItem,
   pageTag,
   globalsTag,
+  collectionTag,
   getAlternateLocales,
   getSitemapEntries,
   type PublishedPage,

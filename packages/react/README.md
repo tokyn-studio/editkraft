@@ -244,7 +244,10 @@ export const POST = createRevalidateHandler({
 
 Call this endpoint from a Supabase webhook on publish; it's secured with a
 shared secret and invalidates the ISR cache tag for the affected page
-(`pageTag(slug)`).
+(`pageTag(slug)`), the tag of the collection the slug may belong to
+(`collectionTag(<first path segment>)`, see Collections below) and, for a
+`{ globals: true }` payload, `globalsTag()`. Works on Next.js 14, 15 and 16
+(tags are expired immediately).
 
 ### Collections
 
@@ -303,7 +306,7 @@ const posts = await getCollection(supabase, "blog", {
   limit: 20,            // optional
   // order: { column: "published_at", ascending: false },  // optional override
 });
-// → { id, slug, locale, data, publishedAt, sortOrder }[]
+// → { id, slug, locale, data, publishedAt, sortOrder, meta }[]
 
 // Detail: one published item or null. Same locale fallback as loadPublishedPage.
 const post = await getCollectionItem(supabase, "blog", params.slug, {
@@ -311,6 +314,30 @@ const post = await getCollectionItem(supabase, "blog", params.slug, {
   defaultLocale: "de",
 });
 ```
+
+`meta` is the item's SEO meta from the Studio (`title`, `description`,
+`ogImage`, `noindex`), the same shape as a page's `meta`. It is `{}` when
+nothing is set, or when the site has not applied the
+`editkraft_collection_item_history` migration yet. Use it in `generateMetadata`:
+
+```ts
+export async function generateMetadata({ params }): Promise<Metadata> {
+  const { slug } = await params;
+  const post = await getCollectionItem(supabase, "blog", slug, { locale: "de" });
+  if (!post) return {};
+  return {
+    title: post.meta.title ?? String(post.data.title ?? ""),
+    ...(post.meta.description ? { description: post.meta.description } : {}),
+    ...(post.meta.ogImage ? { openGraph: { images: [post.meta.ogImage] } } : {}),
+    ...(post.meta.noindex ? { robots: { index: false } } : {}),
+  };
+}
+```
+
+Both loaders are cached with `unstable_cache` and bound to
+`collectionTag("blog")`, so statically rendered blog routes refresh when an
+item is published (the default revalidate handler invalidates that tag). Pass
+`cache: false` to always read fresh from Supabase.
 
 For the Studio's item mode, the scaffolded preview route builds a synthetic
 one-block tree with `itemToBlock(collectionSlug, itemId, draftData)` (from
