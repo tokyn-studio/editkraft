@@ -1,5 +1,9 @@
 # Editkraft Contract (`@editkraft/schema`)
 
+> **Scope:** the block-tree part of this contract belongs to **classic mode**
+> (legacy, supported for existing sites). The `ek:git-*` messages of git mode
+> are documented in English in [`GIT-MODE.md`](GIT-MODE.md#message-protocol).
+
 Die verbindliche Schnittstelle zwischen Renderer (`@editkraft/react`), CLI
 (`editkraft`) **und dem Studio** (Nachbar-Repo `editkraft-studio`). Nur diese
 Datei und `DECISIONS.md` sind für das Studio-Team maßgeblich.

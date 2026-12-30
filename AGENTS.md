@@ -10,7 +10,19 @@ Datenhaltung. Dieses Repo (`tokyn-studio/editkraft`, MIT) enthält alles, was **
 Kundenprojekt** lebt: Schema/Contract, Renderer, Block-Registry, CLI und den
 Claude-Code-Skill. Veröffentlicht als npm-Pakete unter dem Scope `@editkraft`.
 
-**Produktversprechen:** Der Lese-Pfad (Kunden-Supabase → Renderer → Website) hat
+**Zwei Content-Modi:**
+
+- **Git-Modus (aktueller Weg, early access):** Das GitHub-Repo der Site bleibt
+  Single Source of Truth. Die Site braucht nur `withEditkraftSource` (Next-Config,
+  annotiert JSX auf Preview-Builds mit `data-ek-loc`) und `<EditkraftSourceBridge>`
+  (Root-Layout). Das Studio committet Edits auf einen Draft-Branch. Code:
+  `packages/react/src/source/**`, Protokoll `ek:git-*` in `packages/schema`,
+  Referenz: `docs/GIT-MODE.md`.
+- **Classic-Modus (Legacy, für Bestandsseiten weiter unterstützt):** Blöcke mit
+  Zod-Schemas, Content in der Kunden-Supabase (`ek_*`), CLI. Alles Übrige in
+  diesem Dokument zu Blocktree/Registry/CLI betrifft diesen Modus.
+
+**Produktversprechen (Classic):** Der Lese-Pfad (Kunden-Supabase → Renderer → Website) hat
 **keinerlei** Abhängigkeit zur Editkraft-Infrastruktur. Jede Kundenseite rendert
 weiter, auch wenn das Studio nicht erreichbar ist. Content gehört dem Kunden.
 
@@ -39,11 +51,13 @@ niemals schreiben. Studio-Änderungen laufen über dessen eigenes Repo.
 
 ```
 packages/schema  @editkraft/schema  – Blocktree, Zod-Schemas, Typen (der CONTRACT)
-packages/react   @editkraft/react   – Renderer, Registry, Preview-Bridge
-packages/cli     editkraft          – npx editkraft init | doctor
+packages/react   @editkraft/react   – Git-Modus (source/*: Loader, Bridge, Setup-Planer);
+                                      Classic: Renderer, Registry, Preview-Bridge
+packages/cli     editkraft          – npx editkraft init | doctor | scan | update (nur Classic)
 skills/editkraft Claude-Code-Skill
-apps/example      Next.js-Testbett (nicht published)
-docs/             ROADMAP.md, DECISIONS.md, CONTRACT.md
+apps/example      Next.js-Testbett (nicht published); /git-mode = Fixture für den Loader
+docs/             GIT-MODE.md, setup-pr/, ROADMAP.md, DECISIONS.md, CONTRACT.md,
+                  MIGRATE.md (Classic-Playbook, Legacy)
 ```
 
 ## Der Contract (`@editkraft/schema`)
@@ -69,6 +83,8 @@ das Studio-Team liest nur diese beiden Dateien.
 - Public API jedes Pakets klein halten; Nicht-Exportiertes ist intern.
 - Conventional Commits; kein Commit mit rotem Test oder TS-Fehler.
 - CI auf jedem PR: Lint, Typecheck, Tests, Build, Example-Smoke.
+- Sprache: alle nach außen sichtbaren Texte (README, npm-READMEs, `docs/GIT-MODE.md`,
+  Paket-Metadaten, UI-Strings der Bridge) sind **Englisch**; Code-Kommentare deutsch.
 - Unklare/widersprüchliche Anforderung → nachfragen, nicht still interpretieren.
 
 ## Nicht-Ziele dieses Repos

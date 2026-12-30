@@ -1,6 +1,16 @@
 # editkraft
 
-The Editkraft CLI: `init`, `doctor`, and `scan` for Next.js projects with Supabase.
+The CLI for **classic mode** of [editkraft](https://editkraft.com): `init`,
+`doctor`, `scan` and `update` for Next.js projects that keep their editable
+content in Supabase.
+
+[editkraft.com](https://editkraft.com) · [Docs](https://editkraft.com/docs) ·
+[Repository README](https://github.com/tokyn-studio/editkraft#readme)
+
+> **Starting a new site? You probably do not need this CLI.** The recommended
+> setup is **git mode**: two lines in your Next.js project, no database, no
+> migration — see the [repository README](https://github.com/tokyn-studio/editkraft#readme). Classic mode stays
+> supported for existing sites.
 
 ## Usage
 
@@ -19,12 +29,14 @@ Usage:
 
 Commands:
   init      Sets up Editkraft in the current project (migration, config, registry, routes)
+  update    Bumps @editkraft/react + @editkraft/schema to the latest version and installs
   doctor    Checks migration state, ENV, and registry consistency
   scan      Read-only scan for collection candidates (frontmatter dirs, object arrays)
 
 Options:
   --yes, -y     Non-interactive (accepts defaults)
   --force       Overwrite existing files
+  --dry-run     Show what would change without writing (update)
   --json        Machine-readable output (scan)
   --cwd <dir>   Target directory (default: current)
   --help, -h    Show this help
@@ -97,6 +109,14 @@ Verifies that a project is correctly wired up: Next.js App Router detection,
 `editkraft.config.ts` present, `blocks/registry.ts` uses `createRegistry()`, the
 Editkraft migration exists, and the required ENV variables are set. Exits with
 code `1` if any check fails.
+
+## `update`
+
+Looks up the latest published versions of `@editkraft/react` and
+`@editkraft/schema`, rewrites the ranges in `package.json` and runs the
+install of the detected package manager (npm, pnpm, yarn or bun). `--dry-run`
+only prints what would change. The CLI itself runs through `npx` and needs no
+update.
 
 ## License
 

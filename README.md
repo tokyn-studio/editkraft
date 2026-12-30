@@ -1,66 +1,204 @@
-# Editkraft
+# editkraft
 
-Open-source building blocks for **Editkraft**, a visual CMS for Next.js sites on
-Vercel with Supabase. This repo contains everything that lives **in the customer
-project** — the read path (customer Supabase → renderer → website) has no
-dependency on Editkraft infrastructure. Content belongs to the customer.
+**Client editing for Next.js sites that live in Git.**
+[editkraft.com](https://editkraft.com) · [Docs](https://editkraft.com/docs) · [Developer reference](docs/GIT-MODE.md)
+
+![status](https://img.shields.io/badge/git%20mode-early%20access-orange)
+![license](https://img.shields.io/badge/license-MIT-blue)
+
+> **Status — git mode: early access.** Text and image editing is built and
+> tested on a real site, but the packages containing it are not published to npm
+> yet. Formatted (rich) text, blog posts in Git and an AI agent are planned, not
+> shipped. See [Status](#status).
+
+Sites built with Claude Code, Codex or Cursor ship fast — and then the client
+asks to change a headline. The site is a Next.js repo with no CMS behind it, so
+every typo fix becomes a ticket for the developer. editkraft makes such a site
+hand-off ready without rebuilding it: the client clicks a text or image in a
+preview of their own site, edits it, and the change lands as a commit in the
+site's GitHub repository. No content database, no refactoring into "blocks", no
+lock-in — the repo stays the single source of truth.
+
+This repository holds the open-source part that runs **inside the site**. The
+editor itself (the hosted Studio at `studio.editkraft.com`) is a separate,
+closed-source product.
+
+## How git mode works
+
+```mermaid
+flowchart LR
+  A[Client clicks text or image<br/>in the Studio preview] --> B[Studio maps the element<br/>to file:line:col]
+  B --> C[Commit on a draft branch<br/>in the site's GitHub repo]
+  C --> D[Preview deployment<br/>rebuilds]
+  D --> A
+  C --> E[Publish = merge]
+  E --> F[Production deploy<br/>by your host, as always]
+```
+
+1. On **preview builds only**, a build-time loader adds a `data-ek-loc`
+   attribute (`<file>:<line>:<col>`) to JSX elements that carry text or images.
+2. The Studio embeds that preview in an iframe. A small client bridge in the
+   page makes annotated elements clickable and reports edits to the Studio via
+   `postMessage`.
+3. The Studio turns each save into a commit on a draft branch of your repo.
+   Publishing merges the branch; your normal deployment pipeline does the rest.
+
+Your production build never runs the loader — its HTML is byte-for-byte what it
+was before.
+
+## Setup
+
+The Studio opens a pull request with exactly these two changes when you connect
+a repository. To do it by hand:
+
+```bash
+npm i @editkraft/react
+```
+
+**1. Wrap your Next config** (`next.config.ts` / `.mjs` / `.js`):
+
+```ts
+import { withEditkraftSource } from "@editkraft/react/source/next";
+
+export default withEditkraftSource(nextConfig);
+```
+
+**2. Render the bridge in your root layout** (`app/layout.tsx`), inside `<body>`:
+
+```tsx
+import { EditkraftSourceBridge } from "@editkraft/react/source";
+
+<EditkraftSourceBridge studioOrigins={["https://studio.editkraft.com"]} />
+```
+
+That is the whole integration. On Vercel no environment variable is needed:
+annotation switches on for preview deployments and stays off in production.
+
+| `EDITKRAFT_SOURCE` | `VERCEL_ENV` | Annotation |
+| --- | --- | --- |
+| `1` | anything | **on** (explicit opt-in, also in production) |
+| `0` | anything | **off** (explicit opt-out) |
+| unset / other | `preview` | **on** |
+| unset / other | `production`, `development`, unset | **off** |
+
+Not on Vercel? Set `EDITKRAFT_SOURCE=1` for the build that serves your draft
+branch. Details, options and monorepos: [`docs/GIT-MODE.md`](docs/GIT-MODE.md).
+
+## What the package does — and does not do
+
+**It does**
+
+- add `data-ek-loc` (plus `data-ek-rich` / `data-ek-mixed` markers) to JSX
+  elements at build time, when annotation is on (see the table above);
+- ship a client component that, once the page is embedded by an allowed Studio
+  origin, lets the editor click and edit annotated text and images.
+
+**It does not**
+
+- change your production HTML, unless you set `EDITKRAFT_SOURCE=1` on the
+  production build yourself;
+- make network requests. The bridge has no `fetch`, no tracking, no cookies. Its
+  only outbound channel is `window.parent.postMessage(…, studioOrigin)`, sent
+  exclusively to the origin that completed the handshake and is listed in
+  `studioOrigins`;
+- do anything for regular visitors. Outside an iframe the bridge returns before
+  attaching a single listener. Inside an iframe it only listens for a handshake
+  and ignores every message whose origin is not in `studioOrigins`;
+- write to your repository. Commits are made by the Studio through the GitHub
+  access you grant it — this package has no credentials and no Git code;
+- need a database, API route, secret or environment variable in your site.
+
+**Things you should know**
+
+- `data-ek-loc` exposes **source file paths and line numbers** (for example
+  `components/hero.tsx:12:6`) in the HTML of annotated builds. That means every
+  Vercel preview deployment once the config is wrapped. If your previews are
+  public and you consider paths sensitive, protect the previews or set
+  `EDITKRAFT_SOURCE=0` and enable annotation only for the draft branch.
+- The bridge component (and the message schemas it validates with) is part of
+  your production client bundle, where it stays inert.
+- What goes over `postMessage`: the current pathname, the number of annotated
+  elements, and — when the editor changes something — the element's
+  `data-ek-loc`, tag name, old and new text (or image `src`/`alt`) and up to 80
+  characters of neighbouring text for disambiguation. The full protocol is in
+  [`docs/GIT-MODE.md`](docs/GIT-MODE.md#message-protocol).
+- The bridge stores one value in `sessionStorage`
+  (`editkraft:git-studio-origin`) so editing survives a reload inside the
+  Studio iframe.
+- The Studio must be allowed to frame your preview. A `frame-ancestors` CSP or
+  `X-Frame-Options: DENY` on preview deployments blocks editing.
+
+## Compatibility
+
+| | Tested |
+| --- | --- |
+| Next.js | 15.5 and 16, App Router |
+| Bundler | Turbopack and webpack, on both versions |
+| React | 19 |
+| Node | ≥ 20 |
+
+The peer range is wider (`next >= 14`, `react >= 18`); versions outside the
+table are expected to work but are not part of the test matrix. The Pages
+Router is not supported.
+
+## Limitations
+
+- **Only host elements, `Link` and `Image` are annotated.** Lowercase JSX tags
+  (`<h1>`, `<p>`, `<img>` …), `next/link`'s `<Link>` and `<Image>` get a
+  location. Text passed through your own components
+  (`<Button>Book now</Button>`, `<Heading title="…" />`) is only editable where
+  that component finally renders it into a host element with the text as a
+  direct child.
+- **Assembled text is not editable.** `<p>© {year} {name}</p>` has no single
+  literal in the source; it is outlined with a notice instead.
+- **Formatted text is not editable yet.** Containers rendered with
+  `dangerouslySetInnerHTML` are detected and outlined ("edit coming soon").
+- **`dangerouslySetInnerHTML` is only detected when set directly on a host
+  element** — not when a wrapper component applies it.
+- Text that comes from a CMS, an API or a database at runtime is located at the
+  JSX that renders it, not at its data source, and cannot be committed.
+- `.tsx` and `.jsx` files inside the project root only; `node_modules` is never
+  touched.
+
+## Status
+
+| | |
+| --- | --- |
+| Text and image editing in git mode | built, tested on a real site, **not yet on npm** |
+| Automatic setup pull request | in progress |
+| Formatted (rich) text | planned |
+| Blog posts in Git | planned |
+| AI agent | planned |
+| Classic mode | supported for existing sites, no new features planned |
+
+Want early access? Write to [hi@editkraft.com](mailto:hi@editkraft.com).
+
+## Classic mode (legacy)
+
+editkraft started as a block-based CMS: sections are refactored into registered
+blocks with Zod schemas, and content lives in the site owner's own Supabase
+project (`ek_*` tables). That mode keeps working and stays supported for
+existing sites, but it takes real setup effort and is no longer the recommended
+path for new ones.
+
+- Setup with the CLI: `npx editkraft init`, then `doctor` (checks migration,
+  ENV, registry), `scan` (read-only search for collection candidates) and
+  `update` (bumps the runtime packages) — see
+  [`packages/cli`](packages/cli/README.md).
+- Renderer, registry, preview bridge: [`packages/react`](packages/react/README.md#classic-mode-legacy).
+- Migration playbook for coding agents: [`docs/MIGRATE.md`](docs/MIGRATE.md).
+- Contract and decisions: [`docs/CONTRACT.md`](docs/CONTRACT.md),
+  [`docs/DECISIONS.md`](docs/DECISIONS.md) (German).
 
 ## Packages
 
 | Package | npm | Purpose |
 | --- | --- | --- |
-| `packages/schema` | `@editkraft/schema` | Block tree format, field primitives, Zod schemas — the contract |
-| `packages/react` | `@editkraft/react` | Renderer (`EditkraftPage`, `createRegistry`, `renderBlocks`), revalidate handler, preview bridge (`@editkraft/react/preview`) |
-| `packages/cli` | `editkraft` | `npx editkraft init` / `doctor` |
+| [`packages/react`](packages/react) | `@editkraft/react` | Git mode: `withEditkraftSource`, `EditkraftSourceBridge`, `planSetupEdits`. Classic mode: renderer, registry, preview bridge |
+| [`packages/schema`](packages/schema) | `@editkraft/schema` | The `postMessage` protocol (`ek:git-*`), plus the classic block-tree contract |
+| [`packages/cli`](packages/cli) | `editkraft` | Classic mode only: `init`, `doctor`, `scan`, `update` |
 
-## Set up a customer project
-
-```bash
-npx editkraft init      # migration, config, block registry, render/preview/revalidate routes
-npx editkraft doctor    # checks migration state, ENV, and registry consistency
-```
-
-Then:
-
-1. `supabase db push` — apply the generated `ek_*` migration to YOUR Supabase project
-2. Install the runtime: `npm i @editkraft/react @editkraft/schema @supabase/supabase-js zod`
-3. Set the Supabase ENV from `.env.editkraft.example` (locally AND in your hosting
-   project) and **deploy** — the Editkraft routes must be live before the Studio
-   can preview anything
-4. Connect the site in the [Editkraft Studio](https://studio.editkraft.com): Supabase URL +
-   service key, and your deployed URL as preview URL
-5. Copy the three ENV lines the Studio shows you into your project — locally AND in
-   your hosting project — and **redeploy** (env values apply per deployment)
-6. Publish a page in the Studio — the scaffolded catch-all route serves it immediately
-
-Order matters for deployed sites: **deploy the code → connect → set secrets →
-redeploy**. On localhost, "deploy" is just restarting the dev server.
-
-Two things bite every real-world project — the scaffold comments explain both:
-
-- **Inline editing contract:** every editable element in a block needs
-  `data-ek-field="<propName>"`. The Studio edits exclusively inline in the preview;
-  blocks without the attribute render but cannot be edited.
-- **i18n projects** (e.g. next-intl): move `app/[...slug]` under your locale segment and
-  exclude `editkraft` from your middleware matcher; if your components need React context
-  (translations, themes), provide it in `app/editkraft/preview/preview-client.tsx`.
-
-`init` is idempotent (overwrites nothing without `--force`) and creates an
-SQL migration with published-only RLS. The RLS guarantee ("anon only reads
-published content") is tested as a SQL fixture: `packages/cli/test/rls.fixture.sql`.
-
-## Migrating an existing site
-
-Editkraft is built for existing sites: your pages become block compositions
-that wrap your own components — pixel-identical, in every language — and are
-seeded into your Supabase **before** you connect the Studio, so everything is
-editable the moment the site is added there.
-
-This step is executed by your coding agent (Claude Code, Cursor, …) against
-a battle-tested playbook: **[`docs/MIGRATE.md`](docs/MIGRATE.md)**. Point your
-agent at it right after `init`:
-
-> Follow docs/MIGRATE.md from the editkraft repo to migrate this site.
+A skill for coding agents lives in [`skills/editkraft`](skills/editkraft/SKILL.md).
 
 ## Development
 
@@ -69,11 +207,12 @@ pnpm install
 pnpm build      # tsup: ESM + CJS + d.ts
 pnpm test       # Vitest
 pnpm typecheck
+pnpm lint
 ```
 
-Contract details: [`docs/CONTRACT.md`](docs/CONTRACT.md) ·
-Decisions: [`docs/DECISIONS.md`](docs/DECISIONS.md).
+`apps/example` is the test bed; `/git-mode` is a static fixture page for the
+annotation loader (`EDITKRAFT_SOURCE=1 pnpm --filter example dev`).
 
 ## License
 
-MIT
+MIT — see [`LICENSE`](LICENSE). Questions: [hi@editkraft.com](mailto:hi@editkraft.com).
