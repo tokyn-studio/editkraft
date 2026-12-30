@@ -57,6 +57,11 @@
       "import": "./dist/source-next.js",
       "require": "./dist/source-next.cjs"
     },
+    "./source/setup": {
+      "types": "./dist/source-setup.d.ts",
+      "import": "./dist/source-setup.js",
+      "require": "./dist/source-setup.cjs"
+    },
     "./source/loader": "./dist/source-loader.cjs"
   },
   "main": "./dist/index.cjs",

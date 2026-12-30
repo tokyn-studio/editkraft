@@ -66,6 +66,17 @@ export default defineConfig([
     platform: "node",
     external,
   },
+  // Git-Modus: reiner Setup-Planer fürs Studio (`@editkraft/react/source/setup`).
+  {
+    entry: { "source-setup": "src/source/setup.ts" },
+    format: ["esm", "cjs"],
+    dts: true,
+    clean: false,
+    sourcemap: true,
+    treeshake: true,
+    platform: "node",
+    external,
+  },
   // Git-Modus: der Loader selbst – nur CJS, damit webpack UND Turbopack ihn
   // ohne ESM-Sonderfälle per require laden können.
   {
