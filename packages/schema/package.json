@@ -1,7 +1,34 @@
 {
   "name": "@editkraft/schema",
   "version": "0.11.0",
-  "description": "Editkraft-Contract: Blocktree-Format, Feld-Primitives, Zod-Schemas und postMessage-Protokoll",
+  "description": "Shared contract for editkraft: the Studio-to-site postMessage protocol (git mode) and the block tree format, field primitives and Zod schemas (classic mode).",
+  "keywords": [
+    "editkraft",
+    "nextjs",
+    "next.js",
+    "react",
+    "cms",
+    "visual-editing",
+    "inline-editing",
+    "client-editing",
+    "git-based-cms",
+    "headless-cms",
+    "vercel",
+    "website-editor",
+    "zod",
+    "schema",
+    "postmessage",
+    "supabase"
+  ],
+  "homepage": "https://editkraft.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tokyn-studio/editkraft.git",
+    "directory": "packages/schema"
+  },
+  "bugs": {
+    "url": "https://github.com/tokyn-studio/editkraft/issues"
+  },
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -37,10 +64,5 @@
   "publishConfig": {
     "access": "public",
     "provenance": true
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/tokyn-studio/editkraft.git",
-    "directory": "packages/schema"
   }
 }

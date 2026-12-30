@@ -1,7 +1,34 @@
 {
   "name": "@editkraft/react",
   "version": "0.14.2",
-  "description": "Editkraft-Renderer: Block-Registry, EditkraftPage und Revalidate-Handler für Next.js",
+  "description": "Client editing for Next.js sites that live in Git: build-time source annotation and a preview bridge for the editkraft Studio (git mode), plus the classic block renderer.",
+  "keywords": [
+    "editkraft",
+    "nextjs",
+    "next.js",
+    "react",
+    "cms",
+    "visual-editing",
+    "inline-editing",
+    "client-editing",
+    "git-based-cms",
+    "headless-cms",
+    "vercel",
+    "website-editor",
+    "app-router",
+    "turbopack",
+    "webpack-loader",
+    "supabase"
+  ],
+  "homepage": "https://editkraft.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tokyn-studio/editkraft.git",
+    "directory": "packages/react"
+  },
+  "bugs": {
+    "url": "https://github.com/tokyn-studio/editkraft/issues"
+  },
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -70,10 +97,5 @@
   "publishConfig": {
     "access": "public",
     "provenance": true
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/tokyn-studio/editkraft.git",
-    "directory": "packages/react"
   }
 }

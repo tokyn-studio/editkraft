@@ -2,7 +2,7 @@
   "name": "editkraft-oss",
   "version": "0.0.0",
   "private": true,
-  "description": "Editkraft Open Source – Schema, Renderer, Registry, CLI",
+  "description": "editkraft open source: client editing for Next.js sites that live in Git",
   "license": "MIT",
   "packageManager": "pnpm@11.1.3",
   "engines": {
