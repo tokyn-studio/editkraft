@@ -149,8 +149,11 @@ export type EkGitNavigatedMessage = z.infer<typeof ekGitNavigatedMessage>;
 /** Site → Studio: Text wurde inline geändert. `oldText`/`newText` sind der
  *  gerenderte Text (innerText-artig, Whitespace normalisiert).
  *
- *  Optionale Hilfen, um mehrdeutige Treffer im Quelltext aufzulösen (beide zum
- *  Zeitpunkt des Edit-Starts ermittelt, also vor der Textänderung):
+ *  Optionale Hilfen, um mehrdeutige Treffer im Quelltext aufzulösen. Beide
+ *  beschreiben die ORIGINAL-Seite: für lokal bereits geänderte (noch nicht
+ *  gespeicherte) Elemente zählt deren Originaltext, nicht der aktuelle DOM-Text.
+ *  Formatierte (`data-ek-rich`) und zusammengesetzte (`data-ek-mixed`) Elemente
+ *  zählen nicht mit.
  *  - `occurrence`: nullbasierte Position des Elements unter allen annotierten
  *    "simple text"-Elementen der Seite mit demselben normalisierten Originaltext
  *    (Dokumentreihenfolge) und deren Gesamtzahl.
