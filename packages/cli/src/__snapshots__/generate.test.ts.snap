@@ -18,7 +18,7 @@ NEXT_PUBLIC_EDITKRAFT_STUDIO_ORIGIN=https://studio.editkraft.com
   "app/[...slug]/page.tsx": "import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { EditkraftPage, EditkraftError } from "@editkraft/react";
+import { EditkraftPage, EditkraftError, loadPublishedPage } from "@editkraft/react";
 import { registry } from "@/blocks/registry";
 import editkraftConfig from "@/editkraft.config";
 
@@ -32,7 +32,8 @@ import editkraftConfig from "@/editkraft.config";
  *
  * i18n projects (e.g. next-intl with an app/[locale] segment): move this
  * file to app/[locale]/[...slug]/page.tsx, take \`locale\` from params and
- * pass it to <EditkraftPage locale={locale} …>. If your middleware uses a
+ * pass it to localeOptions(locale) in BOTH generateMetadata and the page
+ * below, so the metadata always belongs to the rendered row. If your middleware uses a
  * path matcher, exclude \`editkraft\` from it so the Studio preview iframe
  * is not redirected.
  */
@@ -44,24 +45,41 @@ function publicClient(): SupabaseClient {
   );
 }
 
+/**
+ * Locale options shared by the page and its metadata — both must resolve
+ * the SAME row. Without a locale the lookup stays deterministic even when a
+ * slug is published in several locales (first locale in ascending order).
+ */
+function localeOptions(locale?: string) {
+  return {
+    ...(locale ? { locale } : {}),
+    ...(editkraftConfig.defaultLocale ? { defaultLocale: editkraftConfig.defaultLocale } : {}),
+  };
+}
+
 export async function generateMetadata({
   params,
 }: {
   params: Promise<{ slug: string[] }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  const slugPath = slug.join("/");
-  const { data: page } = await publicClient()
-    .from("ek_pages")
-    .select("title, meta")
-    .eq("slug", slugPath)
-    .eq("status", "published")
-    .maybeSingle();
+  let page;
+  try {
+    // Same loader (and cache entry) as the page itself: no second query.
+    page = await loadPublishedPage(publicClient(), slug.join("/"), localeOptions());
+  } catch {
+    // The page component reports load errors; metadata just stays empty.
+    return {};
+  }
   if (!page) return {};
-  const meta = (page.meta ?? {}) as { description?: string };
+  const { meta } = page;
+  // SEO title from the Studio wins over the page name.
+  const title = meta.title || page.title;
   return {
-    title: page.title,
+    title,
     ...(meta.description ? { description: meta.description } : {}),
+    ...(meta.ogImage ? { openGraph: { title, images: [meta.ogImage] } } : {}),
+    ...(meta.noindex ? { robots: { index: false, follow: false } } : {}),
   };
 }
 
@@ -76,7 +94,7 @@ export default async function EditkraftContentPage({
       supabase: publicClient(),
       slug: slug.join("/"),
       registry,
-      defaultLocale: editkraftConfig.defaultLocale,
+      ...localeOptions(),
     });
   } catch (error) {
     if (error instanceof EditkraftError && error.code === "PAGE_NOT_FOUND") {
