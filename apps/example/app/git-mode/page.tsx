@@ -16,6 +16,7 @@ export default function GitModePage() {
       </p>
       <p>Copyright {year}</p>
       <Link href="/home">Home link</Link>
+      <div dangerouslySetInnerHTML={{ __html: "Formatted <em>intro</em> text." }} />
       <img src="/editkraft-fixture.svg" alt="Plain img" width={120} height={60} />
       <Image src="/editkraft-fixture.svg" alt="Next image" width={120} height={60} unoptimized />
       <Counter />

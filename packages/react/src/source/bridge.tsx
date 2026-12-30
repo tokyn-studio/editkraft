@@ -14,6 +14,9 @@ import { createMessage, isAllowedOrigin, parseMessage, type EkMessage } from "@e
  */
 
 const LOC_ATTR = "data-ek-loc";
+// Container mit dangerouslySetInnerHTML (formatierter Text): sichtbar, aber noch nicht editierbar.
+const RICH_ATTR = "data-ek-rich";
+const CONTEXT_MAX = 80;
 const HOVER_ATTR = "data-ek-git-hover";
 const EDITING_ATTR = "data-ek-git-editing";
 const UI_ATTR = "data-ek-git-ui";
@@ -30,7 +33,7 @@ export interface EditkraftSourceBridgeProps {
   studioOrigins: string | string[];
 }
 
-type Hit = { el: HTMLElement; kind: "text" | "image" };
+type Hit = { el: HTMLElement; kind: "text" | "image" | "rich" };
 
 type SavedNode = { node: ChildNode; data: string | null };
 
@@ -76,6 +79,39 @@ function isSimpleText(el: HTMLElement): boolean {
     }
   }
   return hasText;
+}
+
+/** Alle annotierten "simple text"-Elemente der Seite in Dokumentreihenfolge
+ *  (ohne formatierte Container und ohne die Bridge-eigene UI). */
+function simpleTextElements(): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>(`[${LOC_ATTR}]`)).filter(
+    (el) => !el.hasAttribute(RICH_ATTR) && !el.closest(`[${UI_ATTR}]`) && isSimpleText(el),
+  );
+}
+
+type Disambiguation = {
+  occurrence: { index: number; total: number };
+  context: { before: string | null; after: string | null };
+};
+
+/** Position des Elements unter gleichlautenden Texten plus Nachbartexte. Muss
+ *  VOR der Textänderung laufen – danach passt der Originaltext nicht mehr. */
+function disambiguate(el: HTMLElement, oldText: string): Disambiguation {
+  const all = simpleTextElements();
+  const same = all.filter((other) => other === el || renderedText(other) === oldText);
+  // Vorfahren/Nachfahren des Elements zählen nicht als Nachbarn.
+  const related = (other: HTMLElement) => other !== el && (other.contains(el) || el.contains(other));
+  const neighbours = all.filter((other) => !related(other));
+  const at = neighbours.indexOf(el);
+  const text = (other: HTMLElement | undefined) =>
+    other ? renderedText(other).slice(0, CONTEXT_MAX) : null;
+  return {
+    occurrence: { index: Math.max(0, same.indexOf(el)), total: Math.max(1, same.length) },
+    context: {
+      before: at > 0 ? text(neighbours[at - 1]) : null,
+      after: at >= 0 ? text(neighbours[at + 1]) : null,
+    },
+  };
 }
 
 function snapshot(el: HTMLElement): SavedNode[] {
@@ -133,7 +169,7 @@ function createBridge(origins: string[]): Bridge {
   let studioOrigin: string | null = null;
   let lastPath = window.location.pathname;
   const edits = new Map<string, EditRecord>();
-  let editing: { el: HTMLElement; nodes: SavedNode[]; oldText: string } | null = null;
+  let editing: ({ el: HTMLElement; nodes: SavedNode[]; oldText: string } & Disambiguation) | null = null;
   let hovered: HTMLElement | null = null;
   let styleEl: HTMLStyleElement | null = null;
   let pill: HTMLButtonElement | null = null;
@@ -153,7 +189,10 @@ function createBridge(origins: string[]): Bridge {
       return target.getAttribute("src") ? { el: target, kind: "image" } : null;
     }
     const el = target.closest(`[${LOC_ATTR}]`);
-    if (el instanceof HTMLElement && isSimpleText(el)) return { el, kind: "text" };
+    if (!(el instanceof HTMLElement)) return null;
+    // Formatierter Text: auffindbar machen, aber (noch) nicht inline editieren.
+    if (el.hasAttribute(RICH_ATTR)) return { el, kind: "rich" };
+    if (isSimpleText(el)) return { el, kind: "text" };
     return null;
   };
 
@@ -164,7 +203,9 @@ function createBridge(origins: string[]): Bridge {
   const setHover = (hit: Hit | null) => {
     if (hovered && hovered !== hit?.el) hovered.removeAttribute(HOVER_ATTR);
     hovered = hit?.el ?? null;
-    if (hit) hit.el.setAttribute(HOVER_ATTR, isInteractive(hit.el) ? "link" : hit.kind);
+    if (hit) {
+      hit.el.setAttribute(HOVER_ATTR, hit.kind !== "rich" && isInteractive(hit.el) ? "link" : hit.kind);
+    }
   };
 
   const hidePill = () => {
@@ -183,7 +224,14 @@ function createBridge(origins: string[]): Bridge {
     pillTimer = null;
     pillTarget = hit;
     const rect = hit.el.getBoundingClientRect();
-    pill.textContent = hit.kind === "text" ? "Edit text" : "Change image";
+    pill.textContent =
+      hit.kind === "rich"
+        ? "Formatted text — edit coming soon"
+        : hit.kind === "text"
+          ? "Edit text"
+          : "Change image";
+    // Der Hinweis für formatierten Text ist keine Aktion.
+    pill.style.cursor = hit.kind === "rich" ? "default" : "pointer";
     pill.style.display = "block";
     pill.style.top = `${Math.max(0, rect.top - 24)}px`;
     pill.style.left = `${Math.max(0, rect.left)}px`;
@@ -199,7 +247,7 @@ function createBridge(origins: string[]): Bridge {
     }
     const hit = classify(target);
     setHover(hit);
-    if (hit && isInteractive(hit.el)) showPill(hit);
+    if (hit && (hit.kind === "rich" || isInteractive(hit.el))) showPill(hit);
     else if (pillTarget && !pillTimer) pillTimer = setTimeout(hidePill, 300);
   };
 
@@ -211,7 +259,7 @@ function createBridge(origins: string[]): Bridge {
     const current = editing;
     if (!current) return;
     editing = null; // zuerst: blur() unten feuert sonst rekursiv
-    const { el, nodes, oldText } = current;
+    const { el, nodes, oldText, occurrence, context } = current;
     el.removeEventListener("keydown", onEditKeyDown);
     el.removeEventListener("blur", onEditBlur);
     el.removeEventListener("paste", onEditPaste);
@@ -231,6 +279,8 @@ function createBridge(origins: string[]): Bridge {
           oldText,
           newText,
           tag: el.tagName.toLowerCase(),
+          occurrence,
+          context,
         }),
       );
     }
@@ -261,11 +311,13 @@ function createBridge(origins: string[]): Bridge {
     document.execCommand?.("insertText", false, text.replace(/\s+/g, " "));
   }
 
-  const startEdit = (el: HTMLElement, point?: { x: number; y: number }) => {
+  const startEdit = (el: HTMLElement) => {
     if (editing) finishEdit(true);
     setHover(null);
     hidePill();
-    editing = { el, nodes: snapshot(el), oldText: renderedText(el) };
+    const oldText = renderedText(el);
+    // Position/Nachbarn jetzt bestimmen – nach dem Tippen stimmt der Text nicht mehr.
+    editing = { el, nodes: snapshot(el), oldText, ...disambiguate(el, oldText) };
     el.setAttribute("contenteditable", "plaintext-only");
     // Ältere Browser kennen "plaintext-only" nicht → normales contenteditable.
     if (el.isContentEditable === false) el.setAttribute("contenteditable", "true");
@@ -275,19 +327,18 @@ function createBridge(origins: string[]): Bridge {
     el.addEventListener("paste", onEditPaste);
     el.focus();
 
-    // Cursor an die Klickposition setzen (der Klick selbst lief vor contenteditable).
+    // Gesamten Inhalt markieren: Tippen ersetzt den Text, statt ihn an der
+    // Cursorposition einzufügen. Ein weiterer Klick setzt den Cursor wie gewohnt.
     try {
-      const doc = document as Document & {
-        caretRangeFromPoint?: (x: number, y: number) => Range | null;
-      };
-      const range = point && doc.caretRangeFromPoint ? doc.caretRangeFromPoint(point.x, point.y) : null;
       const selection = window.getSelection();
-      if (selection && range && el.contains(range.startContainer)) {
+      if (selection) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
         selection.removeAllRanges();
         selection.addRange(range);
       }
     } catch {
-      // rein kosmetisch – ohne Caret-API bleibt der Cursor am Anfang
+      // ohne Selection-API bleibt der Cursor am Anfang
     }
   };
 
@@ -314,9 +365,10 @@ function createBridge(origins: string[]): Bridge {
     );
   };
 
-  const begin = (hit: Hit, point?: { x: number; y: number }) => {
-    if (hit.kind === "text") startEdit(hit.el, point);
-    else pickImage(hit.el as HTMLImageElement);
+  const begin = (hit: Hit) => {
+    if (hit.kind === "text") startEdit(hit.el);
+    else if (hit.kind === "image") pickImage(hit.el as HTMLImageElement);
+    // "rich": bewusst keine Aktion und keine Nachricht
   };
 
   // --- Klick -----------------------------------------------------------------
@@ -339,11 +391,13 @@ function createBridge(origins: string[]): Bridge {
     }
     const hit = classify(target);
     if (!hit) return;
+    // Formatierter Text: nichts abfangen (Links darin funktionieren weiter), nichts melden.
+    if (hit.kind === "rich") return;
     // Links/Buttons funktionieren normal weiter; bearbeiten per Pill oder Alt-Klick.
     if (isInteractive(hit.el) && !event.altKey) return;
     event.preventDefault();
     event.stopPropagation();
-    begin(hit, { x: event.clientX, y: event.clientY });
+    begin(hit);
   };
 
   // --- Nachrichten vom Studio --------------------------------------------------

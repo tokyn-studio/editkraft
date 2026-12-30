@@ -2,6 +2,9 @@ import { parse, type ParserPlugin } from "@babel/parser";
 
 /** Attributname, über den Bridge und Studio ein Element seiner Quelltext-Stelle zuordnen. */
 export const SOURCE_LOC_ATTR = "data-ek-loc";
+/** Markiert Container, deren Inhalt per `dangerouslySetInnerHTML` gerendert wird
+ *  (formatierter Text). Die Bridge zeigt sie an, macht sie aber noch nicht editierbar. */
+export const SOURCE_RICH_ATTR = "data-ek-rich";
 
 // Host-Elemente, die nie sinnvoll editierbar sind (Dokument-Gerüst, Metadaten,
 // Code). Sie bekommen kein Attribut, damit `annotated` nur echte Inhalte zählt.
@@ -66,7 +69,9 @@ function escapeAttr(value: string): string {
  *
  * Annotiert werden Host-Elemente (kleingeschriebene Tags) mit mindestens einem
  * nicht-leeren JSXText- oder einem JSXExpressionContainer-Kind sowie `<img>` und
- * `<Image>`. Andere Komponenten bleiben unberührt. Das Attribut wird per
+ * `<Image>`. `<Link>` (next/link reicht unbekannte Props an sein `<a>` durch) wird
+ * wie ein Host-Element behandelt. Host-Elemente mit `dangerouslySetInnerHTML`
+ * bekommen zusätzlich `data-ek-rich="1"`. Andere Komponenten bleiben unberührt. Das Attribut wird per
  * String-Splice direkt hinter dem Tag-Namen eingefügt – der restliche Quelltext
  * und alle Zeilennummern bleiben identisch. Nicht parsebarer Code und Dateien
  * ohne JSX kommen unverändert zurück.
@@ -100,24 +105,31 @@ export function annotateSource(code: string, relPath: string): string {
     const tag = String(name.name);
     const isImage = tag === "img" || tag === "Image";
     const isHost = /^[a-z]/.test(tag);
-    if (!isImage && !isHost) return;
+    // <Link> rein namensbasiert (wie <Image>): eine fremde Link-Komponente, die
+    // Props nicht durchreicht, verwirft das Attribut einfach.
+    const isLink = tag === "Link";
+    if (!isImage && !isHost && !isLink) return;
     if (SKIPPED_TAGS.has(tag)) return;
-    if (!isImage && !hasEditableChild(node.children as Node[])) return;
 
     const attributes = opening.attributes as Node[];
-    const already = attributes.some(
-      (attr) =>
-        attr.type === "JSXAttribute" &&
-        (attr.name as Node).type === "JSXIdentifier" &&
-        (attr.name as Node).name === SOURCE_LOC_ATTR,
-    );
-    if (already) return;
+    const hasAttr = (attrName: string) =>
+      attributes.some(
+        (attr) =>
+          attr.type === "JSXAttribute" &&
+          (attr.name as Node).type === "JSXIdentifier" &&
+          (attr.name as Node).name === attrName,
+      );
+    // Formatierter Text: der Inhalt steht nicht als JSX-Kind im Quelltext.
+    const isRich = isHost && hasAttr("dangerouslySetInnerHTML");
+    if (!isImage && !isRich && !hasEditableChild(node.children as Node[])) return;
+    if (hasAttr(SOURCE_LOC_ATTR)) return;
 
     // Hinter dem Tag-Namen einfügen; bei <Image<T>> hinter den Typargumenten.
     const typeArgs = (opening.typeArguments ?? opening.typeParameters) as Node | null | undefined;
     const pos = typeArgs ? typeArgs.end : name.end;
     const { line, column } = opening.loc.start;
-    inserts.push({ pos, text: ` ${SOURCE_LOC_ATTR}="${file}:${line}:${column}"` });
+    const rich = isRich && !hasAttr(SOURCE_RICH_ATTR) ? ` ${SOURCE_RICH_ATTR}="1"` : "";
+    inserts.push({ pos, text: ` ${SOURCE_LOC_ATTR}="${file}:${line}:${column}"${rich}` });
   });
 
   if (inserts.length === 0) return code;

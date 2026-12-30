@@ -102,4 +102,45 @@ describe("annotateSource", () => {
   it("normalisiert Windows-Pfade auf POSIX", () => {
     expect(annotateSource(`const A = () => <p>x</p>;`, "app\\page.tsx")).toContain(`data-ek-loc="app/page.tsx:1:16"`);
   });
+
+  it("annotiert <Link> wie ein Host-Element (nur mit Text-/Expression-Kind)", () => {
+    const code = [
+      `import Link from "next/link";`,
+      `const A = ({ label }) => (`,
+      `  <nav>`,
+      `    <Link href="/about">About us</Link>`,
+      `    <Link href="/x" className="btn">{label}</Link>`,
+      `    <Link href="/logo"><Logo /></Link>`,
+      `    <Link href="/y"><span>Inner</span></Link>`,
+      `  </nav>`,
+      `);`,
+    ].join("\n");
+    const out = annotateSource(code, FILE);
+    expect(out).toContain(`<Link data-ek-loc="app/page.tsx:4:4" href="/about">About us</Link>`);
+    expect(out).toContain(`<Link data-ek-loc="app/page.tsx:5:4" href="/x" className="btn">{label}</Link>`);
+    expect(out).toContain(`<Link href="/logo"><Logo /></Link>`);
+    expect(out).toContain(`<Link href="/y"><span data-ek-loc="app/page.tsx:7:20">Inner</span></Link>`);
+    expect(out.split("\n").length).toBe(code.split("\n").length);
+  });
+
+  it("markiert Host-Elemente mit dangerouslySetInnerHTML als data-ek-rich", () => {
+    const code = [
+      `const A = ({ html }) => (`,
+      `  <section>`,
+      `    <p className="intro" dangerouslySetInnerHTML={{ __html: html }} />`,
+      `    <div dangerouslySetInnerHTML={{ __html: html }}></div>`,
+      `    <Prose dangerouslySetInnerHTML={{ __html: html }} />`,
+      `    <p>Plain</p>`,
+      `  </section>`,
+      `);`,
+    ].join("\n");
+    const out = annotateSource(code, FILE);
+    expect(out).toContain(
+      `<p data-ek-loc="app/page.tsx:3:4" data-ek-rich="1" className="intro" dangerouslySetInnerHTML={{ __html: html }} />`,
+    );
+    expect(out).toContain(`<div data-ek-loc="app/page.tsx:4:4" data-ek-rich="1" dangerouslySetInnerHTML`);
+    expect(out).toContain(`<Prose dangerouslySetInnerHTML`); // Komponenten bleiben unberührt
+    expect(out).toContain(`<p data-ek-loc="app/page.tsx:6:4">Plain</p>`);
+    expect(annotateSource(out, FILE)).toBe(out); // idempotent
+  });
 });
