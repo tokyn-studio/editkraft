@@ -19,7 +19,18 @@
       "types": "./dist/preview.d.ts",
       "import": "./dist/preview.js",
       "require": "./dist/preview.cjs"
-    }
+    },
+    "./source": {
+      "types": "./dist/source.d.ts",
+      "import": "./dist/source.js",
+      "require": "./dist/source.cjs"
+    },
+    "./source/next": {
+      "types": "./dist/source-next.d.ts",
+      "import": "./dist/source-next.js",
+      "require": "./dist/source-next.cjs"
+    },
+    "./source/loader": "./dist/source-loader.cjs"
   },
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -32,6 +43,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@babel/parser": "^7.29.21",
     "@editkraft/schema": "workspace:^"
   },
   "peerDependencies": {

@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest";
+import { annotateSource } from "./annotate";
+
+const FILE = "app/page.tsx";
+
+describe("annotateSource", () => {
+  it("annotiert ein Element mit Text-Kind (Zeile 1-basiert, Spalte 0-basiert)", () => {
+    const code = `export default function Page() {\n  return <h1 className="x">Hello</h1>;\n}\n`;
+    expect(annotateSource(code, FILE)).toBe(
+      `export default function Page() {\n  return <h1 data-ek-loc="app/page.tsx:2:9" className="x">Hello</h1>;\n}\n`,
+    );
+  });
+
+  it("annotiert ein Element mit Expression-Kind", () => {
+    const out = annotateSource(`const A = ({ t }) => <p>{t}</p>;`, "a.jsx");
+    expect(out).toBe(`const A = ({ t }) => <p data-ek-loc="a.jsx:1:21">{t}</p>;`);
+  });
+
+  it("lässt reine Container, Whitespace-Kinder und JSX-Kommentare aus", () => {
+    const code = [
+      `const A = () => (`,
+      `  <section>`,
+      `    <div>`,
+      `      {/* nur ein Kommentar */}`,
+      `    </div>`,
+      `    <p>Text <strong>fett</strong></p>`,
+      `  </section>`,
+      `);`,
+    ].join("\n");
+    const out = annotateSource(code, FILE);
+    expect(out).not.toContain(`<section data-ek-loc`);
+    expect(out).not.toContain(`<div data-ek-loc`);
+    expect(out).toContain(`<p data-ek-loc="app/page.tsx:6:4">Text <strong data-ek-loc="app/page.tsx:6:12">fett</strong></p>`);
+  });
+
+  it("erhält alle Zeilennummern", () => {
+    const code = `const A = () => (\n  <ul>\n    <li>\n      Eins\n    </li>\n    <li>{2}</li>\n  </ul>\n);\n`;
+    const out = annotateSource(code, FILE);
+    expect(out.split("\n").length).toBe(code.split("\n").length);
+    expect(out.split("\n")[2]).toBe(`    <li data-ek-loc="app/page.tsx:3:4">`);
+    expect(out.split("\n")[5]).toBe(`    <li data-ek-loc="app/page.tsx:6:4">{2}</li>`);
+  });
+
+  it("annotiert selbstschließende <img> und <Image>, aber keine anderen Komponenten", () => {
+    const code = `import Image from "next/image";\nconst A = () => (\n  <>\n    <img src="/a.png" alt="" />\n    <Image src="/b.png" alt="" width={1} height={1} />\n    <Card title="x">Text</Card>\n    <motion.p>Text</motion.p>\n  </>\n);\n`;
+    const out = annotateSource(code, FILE);
+    expect(out).toContain(`<img data-ek-loc="app/page.tsx:4:4" src="/a.png" alt="" />`);
+    expect(out).toContain(`<Image data-ek-loc="app/page.tsx:5:4" src="/b.png"`);
+    expect(out).toContain(`<Card title="x">Text</Card>`);
+    expect(out).toContain(`<motion.p>Text</motion.p>`);
+  });
+
+  it("kommt mit Fragmenten zurecht (Kurz- und Langform)", () => {
+    const code = `import { Fragment } from "react";\nconst A = () => <><span>a</span><Fragment><em>b</em></Fragment></>;`;
+    const out = annotateSource(code, FILE);
+    expect(out).toContain(`<><span data-ek-loc="app/page.tsx:2:18">a</span><Fragment><em data-ek-loc=`);
+  });
+
+  it("parst TSX-Generics, Arrow-Functions mit Typparametern und Casts", () => {
+    const code = [
+      `"use client";`,
+      `import { useState } from "react";`,
+      `const identity = <T,>(value: T): T => value;`,
+      `function List<T extends { id: string }>({ items }: { items: T[] }) {`,
+      `  const [n] = useState<number>(0);`,
+      `  const cmp = (a: number, b: number) => a < b && b > a;`,
+      `  return <ul>{items.map((i) => <li key={i.id}>{String(n as number)}</li>)}</ul>;`,
+      `}`,
+      `export default List;`,
+    ].join("\n");
+    const out = annotateSource(code, "components/List.tsx");
+    expect(out.startsWith(`"use client";\n`)).toBe(true);
+    expect(out).toContain(`const identity = <T,>(value: T): T => value;`);
+    expect(out).toContain(`<ul data-ek-loc="components/List.tsx:7:9">`);
+    expect(out).toContain(`<li data-ek-loc="components/List.tsx:7:31" key={i.id}>`);
+  });
+
+  it("setzt das Attribut bei generischen Image-Komponenten hinter die Typargumente", () => {
+    const out = annotateSource(`const A = () => <Image<string> src="/a.png" />;`, FILE);
+    expect(out).toBe(`const A = () => <Image<string> data-ek-loc="app/page.tsx:1:16" src="/a.png" />;`);
+  });
+
+  it("überspringt Dokument-Gerüst (html/body/title/script/style)", () => {
+    const code = `export default function L({ children }) {\n  return <html><head><title>T</title><style>{css}</style></head><body>{children}</body></html>;\n}`;
+    expect(annotateSource(code, "app/layout.tsx")).toBe(code);
+  });
+
+  it("lässt Dateien ohne JSX und nicht parsebaren Code unverändert", () => {
+    const plain = `export const add = (a: number, b: number): boolean => a < b;\n`;
+    expect(annotateSource(plain, "lib/x.tsx")).toBe(plain);
+    const broken = `const A = () => <p>oops</div>;`;
+    expect(annotateSource(broken, FILE)).toBe(broken);
+  });
+
+  it("ist idempotent und respektiert vorhandene data-ek-loc", () => {
+    const code = `const A = () => <div><p>Hi</p><img src="/a.png" /><span data-ek-loc="custom:1:0">x</span></div>;`;
+    const once = annotateSource(code, FILE);
+    expect(once).toContain(`<span data-ek-loc="custom:1:0">x</span>`);
+    expect(annotateSource(once, FILE)).toBe(once);
+  });
+
+  it("normalisiert Windows-Pfade auf POSIX", () => {
+    expect(annotateSource(`const A = () => <p>x</p>;`, "app\\page.tsx")).toContain(`data-ek-loc="app/page.tsx:1:16"`);
+  });
+});

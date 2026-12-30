@@ -11,8 +11,8 @@ const RUNTIME_VERSION = (JSON.parse(readFileSync("package.json", "utf8")) as { v
 const define = { __EK_RUNTIME_VERSION__: JSON.stringify(RUNTIME_VERSION) };
 
 /** Stellt sicher, dass die Client-Bundles mit "use client" beginnen. */
-function ensureUseClient() {
-  for (const file of ["dist/preview.js", "dist/preview.cjs"]) {
+function ensureUseClient(files = ["dist/preview.js", "dist/preview.cjs"]) {
+  for (const file of files) {
     const code = readFileSync(file, "utf8");
     if (!code.startsWith('"use client"')) {
       writeFileSync(file, `"use client";\n${code}`);
@@ -43,5 +43,40 @@ export default defineConfig([
     external,
     define,
     onSuccess: async () => ensureUseClient(),
+  },
+  // Git-Modus: Client-Bridge (`@editkraft/react/source`).
+  {
+    entry: { source: "src/source/bridge.tsx" },
+    format: ["esm", "cjs"],
+    dts: true,
+    clean: false,
+    sourcemap: true,
+    treeshake: true,
+    external,
+    onSuccess: async () => ensureUseClient(["dist/source.js", "dist/source.cjs"]),
+  },
+  // Git-Modus: Build-seitiger Next-Config-Wrapper (`@editkraft/react/source/next`).
+  {
+    entry: { "source-next": "src/source/next.ts" },
+    format: ["esm", "cjs"],
+    dts: true,
+    clean: false,
+    sourcemap: true,
+    treeshake: true,
+    platform: "node",
+    external,
+  },
+  // Git-Modus: der Loader selbst – nur CJS, damit webpack UND Turbopack ihn
+  // ohne ESM-Sonderfälle per require laden können.
+  {
+    entry: { "source-loader": "src/source/loader.ts" },
+    format: ["cjs"],
+    dts: false,
+    clean: false,
+    sourcemap: false,
+    platform: "node",
+    // Loader-Runner erwarten die Funktion direkt als module.exports.
+    footer: { js: "module.exports = module.exports.default;" },
+    external,
   },
 ]);
