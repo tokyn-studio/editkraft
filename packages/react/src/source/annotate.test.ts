@@ -143,4 +143,39 @@ describe("annotateSource", () => {
     expect(out).toContain(`<p data-ek-loc="app/page.tsx:6:4">Plain</p>`);
     expect(annotateSource(out, FILE)).toBe(out); // idempotent
   });
+
+  it("markiert zusammengesetzten Text als data-ek-mixed (mehrere Expressions oder Text + Expression)", () => {
+    const code = [
+      `const A = ({ year, name, city, title, t }) => (`,
+      `  <footer>`,
+      `    <p>© {year} {name} · {city}</p>`,
+      `    <span>{name}{city}</span>`,
+      `    <small>Copyright {year}</small>`,
+      `    <h2>{title}</h2>`,
+      `    <h3>{t("title")}</h3>`,
+      `    <b>Plain text</b>`,
+      `    <i>{/* note */}Only text</i>`,
+      `    <em>{" "}{title}{" "}</em>`,
+      `    <Link href="/x">Go to {name}</Link>`,
+      `    <img alt={name + city} src="/a.png" />`,
+      `    <div dangerouslySetInnerHTML={{ __html: title }} />`,
+      `  </footer>`,
+      `);`,
+    ].join("\n");
+    const out = annotateSource(code, FILE);
+    expect(out).toContain(`<p data-ek-loc="app/page.tsx:3:4" data-ek-mixed="1">© {year}`);
+    expect(out).toContain(`<span data-ek-loc="app/page.tsx:4:4" data-ek-mixed="1">{name}{city}</span>`);
+    expect(out).toContain(`<small data-ek-loc="app/page.tsx:5:4" data-ek-mixed="1">Copyright {year}</small>`);
+    // Einzelne Expression oder reiner Text bleiben editierbar.
+    expect(out).toContain(`<h2 data-ek-loc="app/page.tsx:6:4">{title}</h2>`);
+    expect(out).toContain(`<h3 data-ek-loc="app/page.tsx:7:4">{t("title")}</h3>`);
+    expect(out).toContain(`<b data-ek-loc="app/page.tsx:8:4">Plain text</b>`);
+    expect(out).toContain(`<i data-ek-loc="app/page.tsx:9:4">{/* note */}Only text</i>`);
+    expect(out).toContain(`<em data-ek-loc="app/page.tsx:10:4">{" "}{title}{" "}</em>`);
+    expect(out).toContain(`<Link data-ek-loc="app/page.tsx:11:4" data-ek-mixed="1" href="/x">Go to {name}</Link>`);
+    expect(out).toContain(`<img data-ek-loc="app/page.tsx:12:4" alt={name + city}`);
+    expect(out).toContain(`<div data-ek-loc="app/page.tsx:13:4" data-ek-rich="1" dangerouslySetInnerHTML`);
+    expect(out.split("\n").length).toBe(code.split("\n").length);
+    expect(annotateSource(out, FILE)).toBe(out); // idempotent
+  });
 });

@@ -16,7 +16,13 @@ import { createMessage, isAllowedOrigin, parseMessage, type EkMessage } from "@e
 const LOC_ATTR = "data-ek-loc";
 // Container mit dangerouslySetInnerHTML (formatierter Text): sichtbar, aber noch nicht editierbar.
 const RICH_ATTR = "data-ek-rich";
+// Text aus mehreren Quellen (`© {year} {name}`): im Quelltext nicht als ein Literal
+// auffindbar – sichtbar, aber nicht inline editierbar.
+const MIXED_ATTR = "data-ek-mixed";
 const CONTEXT_MAX = 80;
+// Ein Hello kurz nach der unaufgeforderten Meldung (Reload) wird nicht doppelt beantwortet.
+const ANNOUNCE_DEDUPE_MS = 5000;
+const REGISTRY_KEY = "__editkraftGitBridge";
 const HOVER_ATTR = "data-ek-git-hover";
 const EDITING_ATTR = "data-ek-git-editing";
 const UI_ATTR = "data-ek-git-ui";
@@ -33,12 +39,12 @@ export interface EditkraftSourceBridgeProps {
   studioOrigins: string | string[];
 }
 
-type Hit = { el: HTMLElement; kind: "text" | "image" | "rich" };
+type Hit = { el: HTMLElement; kind: "text" | "image" | "rich" | "mixed" };
 
 type SavedNode = { node: ChildNode; data: string | null };
 
 type EditRecord =
-  | { kind: "text"; el: HTMLElement; nodes: SavedNode[] }
+  | { kind: "text"; el: HTMLElement; nodes: SavedNode[]; original: string }
   | {
       kind: "image";
       el: HTMLImageElement;
@@ -47,9 +53,31 @@ type EditRecord =
       sizes: string | null;
     };
 
-/** Gerenderter Text eines Elements: `<br>` zählt als Leerraum, Whitespace wird
- *  zu einzelnen Leerzeichen zusammengezogen (innerText gibt es in jsdom nicht,
- *  und der Vergleich im Studio läuft ohnehin whitespace-normalisiert). */
+// Fallback, falls getComputedStyle keinen display-Wert liefert (losgelöste Knoten).
+const BLOCK_TAGS = new Set([
+  "ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "DD", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION",
+  "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN",
+  "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "TBODY", "TD", "TFOOT", "TH", "THEAD", "TR", "UL",
+]);
+
+/** Erzeugt das Element im gerenderten Text einen Umbruch (Block) – oder fließt es
+ *  wie `<span>`/`inline-block` ohne Trenner im Text mit? */
+function breaksText(el: Element): boolean {
+  let display = "";
+  try {
+    display = window.getComputedStyle(el).display;
+  } catch {
+    // ohne Styles entscheidet der Tag-Name
+  }
+  if (!display) return BLOCK_TAGS.has(el.tagName);
+  return !(display.startsWith("inline") || display === "contents" || display === "ruby");
+}
+
+/** Gerenderter Text eines Elements: `<br>` und Block-Grenzen zählen als Leerraum,
+ *  Whitespace wird zu einzelnen Leerzeichen zusammengezogen (innerText gibt es in
+ *  jsdom nicht, und der Vergleich im Studio läuft ohnehin whitespace-normalisiert).
+ *  Inline-Elemente (auch `inline-block`) fügen KEINEN Leerraum ein: sonst würde aus
+ *  pro Buchstabe verpackten `<span>`s "H a l l o". */
 function renderedText(el: Node): string {
   let out = "";
   const visit = (node: Node) => {
@@ -57,9 +85,10 @@ function renderedText(el: Node): string {
     else if (node.nodeType === Node.ELEMENT_NODE) {
       if ((node as Element).tagName === "BR") out += " ";
       else {
-        out += " ";
+        const sep = breaksText(node as Element) ? " " : "";
+        out += sep;
         node.childNodes.forEach(visit);
-        out += " ";
+        out += sep;
       }
     }
   };
@@ -81,30 +110,37 @@ function isSimpleText(el: HTMLElement): boolean {
   return hasText;
 }
 
-/** Alle annotierten "simple text"-Elemente der Seite in Dokumentreihenfolge
- *  (ohne formatierte Container und ohne die Bridge-eigene UI). */
-function simpleTextElements(): HTMLElement[] {
-  return Array.from(document.querySelectorAll<HTMLElement>(`[${LOC_ATTR}]`)).filter(
-    (el) => !el.hasAttribute(RICH_ATTR) && !el.closest(`[${UI_ATTR}]`) && isSimpleText(el),
-  );
-}
-
 type Disambiguation = {
   occurrence: { index: number; total: number };
   context: { before: string | null; after: string | null };
 };
 
 /** Position des Elements unter gleichlautenden Texten plus Nachbartexte. Muss
- *  VOR der Textänderung laufen – danach passt der Originaltext nicht mehr. */
-function disambiguate(el: HTMLElement, oldText: string): Disambiguation {
-  const all = simpleTextElements();
-  const same = all.filter((other) => other === el || renderedText(other) === oldText);
+ *  VOR der Textänderung laufen – danach passt der Originaltext nicht mehr.
+ *  `originals` liefert für lokal bereits geänderte Elemente den ORIGINALtext:
+ *  occurrence/context beschreiben die Seite, wie sie im Quelltext steht, nicht
+ *  die ungespeicherten Edits der Nachbarn. */
+function disambiguate(
+  el: HTMLElement,
+  oldText: string,
+  originals: ReadonlyMap<HTMLElement, string>,
+): Disambiguation {
+  // Lokal geleerte Elemente fallen aus isSimpleText heraus, gehören im Original aber dazu.
+  const all = Array.from(document.querySelectorAll<HTMLElement>(`[${LOC_ATTR}]`)).filter(
+    (other) =>
+      !other.hasAttribute(RICH_ATTR) &&
+      !other.hasAttribute(MIXED_ATTR) &&
+      !other.closest(`[${UI_ATTR}]`) &&
+      (originals.has(other) || isSimpleText(other)),
+  );
+  const originalText = (other: HTMLElement) => originals.get(other) ?? renderedText(other);
+  const same = all.filter((other) => other === el || originalText(other) === oldText);
   // Vorfahren/Nachfahren des Elements zählen nicht als Nachbarn.
   const related = (other: HTMLElement) => other !== el && (other.contains(el) || el.contains(other));
   const neighbours = all.filter((other) => !related(other));
   const at = neighbours.indexOf(el);
   const text = (other: HTMLElement | undefined) =>
-    other ? renderedText(other).slice(0, CONTEXT_MAX) : null;
+    other ? originalText(other).slice(0, CONTEXT_MAX) : null;
   return {
     occurrence: { index: Math.max(0, same.indexOf(el)), total: Math.max(1, same.length) },
     context: {
@@ -164,11 +200,32 @@ interface Bridge {
   destroy(): void;
 }
 
+/** Zustand pro Seiten-Load (überlebt Re-Mounts der Komponente, z. B. React
+ *  StrictMode): höchstens EINE aktive Bridge, höchstens EINE unaufgeforderte
+ *  Ready-Meldung nach einem Reload. */
+type Registry = {
+  active: Bridge | null;
+  storedAnnounced: boolean;
+  pending: { signature: string; at: number } | null;
+};
+
+function registry(): Registry {
+  const host = window as unknown as Record<string, Registry | undefined>;
+  return (host[REGISTRY_KEY] ??= { active: null, storedAnnounced: false, pending: null });
+}
+
 function createBridge(origins: string[]): Bridge {
+  const shared = registry();
+  // Idempotent: eine zweite Instanz (doppelt eingebundene Komponente, Re-Mount ohne
+  // Cleanup) ersetzt die erste, statt Listener zu verdoppeln.
+  shared.active?.destroy();
+  let destroyed = false;
   const parent = window.parent;
   let studioOrigin: string | null = null;
   let lastPath = window.location.pathname;
   const edits = new Map<string, EditRecord>();
+  // Normalisierter Originaltext jedes lokal geänderten Elements (vor dem ersten Edit).
+  const originals = new Map<HTMLElement, string>();
   let editing: ({ el: HTMLElement; nodes: SavedNode[]; oldText: string } & Disambiguation) | null = null;
   let hovered: HTMLElement | null = null;
   let styleEl: HTMLStyleElement | null = null;
@@ -192,11 +249,14 @@ function createBridge(origins: string[]): Bridge {
     if (!(el instanceof HTMLElement)) return null;
     // Formatierter Text: auffindbar machen, aber (noch) nicht inline editieren.
     if (el.hasAttribute(RICH_ATTR)) return { el, kind: "rich" };
-    if (isSimpleText(el)) return { el, kind: "text" };
-    return null;
+    if (!isSimpleText(el)) return null;
+    // Zusammengesetzter Text: im Quelltext nicht eindeutig auffindbar.
+    return { el, kind: el.hasAttribute(MIXED_ATTR) ? "mixed" : "text" };
   };
 
   const isInteractive = (el: Element) => el.closest(INTERACTIVE) !== null;
+  // Nur Hinweis, keine Aktion.
+  const isNotice = (hit: Hit) => hit.kind === "rich" || hit.kind === "mixed";
 
   // --- Hover + "Edit"-Pill ----------------------------------------------------
 
@@ -204,7 +264,7 @@ function createBridge(origins: string[]): Bridge {
     if (hovered && hovered !== hit?.el) hovered.removeAttribute(HOVER_ATTR);
     hovered = hit?.el ?? null;
     if (hit) {
-      hit.el.setAttribute(HOVER_ATTR, hit.kind !== "rich" && isInteractive(hit.el) ? "link" : hit.kind);
+      hit.el.setAttribute(HOVER_ATTR, !isNotice(hit) && isInteractive(hit.el) ? "link" : hit.kind);
     }
   };
 
@@ -227,11 +287,13 @@ function createBridge(origins: string[]): Bridge {
     pill.textContent =
       hit.kind === "rich"
         ? "Formatted text — edit coming soon"
-        : hit.kind === "text"
-          ? "Edit text"
-          : "Change image";
-    // Der Hinweis für formatierten Text ist keine Aktion.
-    pill.style.cursor = hit.kind === "rich" ? "default" : "pointer";
+        : hit.kind === "mixed"
+          ? "This text is assembled from several parts and can't be edited here"
+          : hit.kind === "text"
+            ? "Edit text"
+            : "Change image";
+    // Die Hinweise (formatiert / zusammengesetzt) sind keine Aktion.
+    pill.style.cursor = isNotice(hit) ? "default" : "pointer";
     pill.style.display = "block";
     pill.style.top = `${Math.max(0, rect.top - 24)}px`;
     pill.style.left = `${Math.max(0, rect.left)}px`;
@@ -247,7 +309,7 @@ function createBridge(origins: string[]): Bridge {
     }
     const hit = classify(target);
     setHover(hit);
-    if (hit && (hit.kind === "rich" || isInteractive(hit.el))) showPill(hit);
+    if (hit && (isNotice(hit) || isInteractive(hit.el))) showPill(hit);
     else if (pillTarget && !pillTimer) pillTimer = setTimeout(hidePill, 300);
   };
 
@@ -270,7 +332,9 @@ function createBridge(origins: string[]): Bridge {
       restore(el, nodes);
     } else {
       const editId = newEditId();
-      edits.set(editId, { kind: "text", el, nodes });
+      edits.set(editId, { kind: "text", el, nodes, original: oldText });
+      // Erster Edit dieses Elements: oldText ist der Text aus dem Quelltext.
+      if (!originals.has(el)) originals.set(el, oldText);
       post(
         createMessage("ek:git-text-edit", {
           editId,
@@ -317,7 +381,13 @@ function createBridge(origins: string[]): Bridge {
     hidePill();
     const oldText = renderedText(el);
     // Position/Nachbarn jetzt bestimmen – nach dem Tippen stimmt der Text nicht mehr.
-    editing = { el, nodes: snapshot(el), oldText, ...disambiguate(el, oldText) };
+    // Wurde das Element schon einmal geändert, zählt für die Position sein Original.
+    editing = {
+      el,
+      nodes: snapshot(el),
+      oldText,
+      ...disambiguate(el, originals.get(el) ?? oldText, originals),
+    };
     el.setAttribute("contenteditable", "plaintext-only");
     // Ältere Browser kennen "plaintext-only" nicht → normales contenteditable.
     if (el.isContentEditable === false) el.setAttribute("contenteditable", "true");
@@ -368,7 +438,7 @@ function createBridge(origins: string[]): Bridge {
   const begin = (hit: Hit) => {
     if (hit.kind === "text") startEdit(hit.el);
     else if (hit.kind === "image") pickImage(hit.el as HTMLImageElement);
-    // "rich": bewusst keine Aktion und keine Nachricht
+    // "rich"/"mixed": bewusst keine Aktion und keine Nachricht
   };
 
   // --- Klick -----------------------------------------------------------------
@@ -391,8 +461,8 @@ function createBridge(origins: string[]): Bridge {
     }
     const hit = classify(target);
     if (!hit) return;
-    // Formatierter Text: nichts abfangen (Links darin funktionieren weiter), nichts melden.
-    if (hit.kind === "rich") return;
+    // Formatierter/zusammengesetzter Text: nichts abfangen (Links funktionieren weiter), nichts melden.
+    if (isNotice(hit)) return;
     // Links/Buttons funktionieren normal weiter; bearbeiten per Pill oder Alt-Klick.
     if (isInteractive(hit.el) && !event.altKey) return;
     event.preventDefault();
@@ -402,17 +472,33 @@ function createBridge(origins: string[]): Bridge {
 
   // --- Nachrichten vom Studio --------------------------------------------------
 
-  const sendReady = () => {
+  /** Meldet `ek:git-ready` – genau einmal pro Hello bzw. einmal pro Load nach
+   *  einem Reload (sessionStorage). Folgt auf die unaufgeforderte Meldung kurz
+   *  darauf das Hello des Studios mit identischem Inhalt, ist es damit schon
+   *  beantwortet (das Studio wiederholt sein Hello ohnehin, bis ein Ready kommt). */
+  const sendReady = (solicited: boolean) => {
     lastPath = window.location.pathname;
-    post(
-      createMessage("ek:git-ready", {
-        pathname: lastPath,
-        annotated: document.querySelectorAll(`[${LOC_ATTR}]`).length,
-      }),
-    );
+    const annotated = document.querySelectorAll(`[${LOC_ATTR}]`).length;
+    const signature = `${studioOrigin}\n${lastPath}\n${annotated}`;
+    const pending = shared.pending;
+    shared.pending = null;
+    if (solicited) {
+      if (pending && pending.signature === signature && Date.now() - pending.at < ANNOUNCE_DEDUPE_MS) {
+        return;
+      }
+    } else {
+      // Re-Mount im selben Load (StrictMode, geänderte Origins): nicht erneut melden.
+      if (shared.storedAnnounced) {
+        shared.pending = pending;
+        return;
+      }
+      shared.storedAnnounced = true;
+      shared.pending = { signature, at: Date.now() };
+    }
+    post(createMessage("ek:git-ready", { pathname: lastPath, annotated }));
   };
 
-  const activate = (origin: string) => {
+  const activate = (origin: string, solicited: boolean) => {
     const first = studioOrigin === null;
     studioOrigin = origin;
     if (first) {
@@ -443,7 +529,7 @@ function createBridge(origins: string[]): Bridge {
         // Storage im Third-Party-iframe ggf. gesperrt – dann eben neuer Handshake
       }
     }
-    sendReady();
+    sendReady(solicited);
   };
 
   const onMessage = (event: MessageEvent) => {
@@ -453,7 +539,7 @@ function createBridge(origins: string[]): Bridge {
     if (!message) return;
 
     if (message.type === "ek:git-hello") {
-      activate(event.origin);
+      activate(event.origin, true);
       return;
     }
     if (!studioOrigin) return; // alles andere erst nach dem Handshake
@@ -472,6 +558,9 @@ function createBridge(origins: string[]): Bridge {
       if (record.kind === "text") {
         if (editing?.el === record.el) finishEdit(false);
         restore(record.el, record.nodes);
+        // Kein Edit dieses Elements mehr offen → es zeigt wieder sein Original.
+        const stillEdited = Array.from(edits.values()).some((other) => other.el === record.el);
+        if (!stillEdited) originals.delete(record.el);
       } else {
         setAttr(record.el, "srcset", record.srcset);
         setAttr(record.el, "sizes", record.sizes);
@@ -484,12 +573,12 @@ function createBridge(origins: string[]): Bridge {
 
   try {
     const stored = window.sessionStorage.getItem(SESSION_KEY);
-    if (stored && isAllowedOrigin(stored, origins)) activate(stored);
+    if (stored && isAllowedOrigin(stored, origins)) activate(stored, false);
   } catch {
     // siehe oben
   }
 
-  return {
+  const bridge: Bridge = {
     navigated(pathname) {
       if (!studioOrigin || pathname === lastPath) return;
       lastPath = pathname;
@@ -497,6 +586,9 @@ function createBridge(origins: string[]): Bridge {
       post(createMessage("ek:git-navigated", { pathname }));
     },
     destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      if (shared.active === bridge) shared.active = null;
       window.removeEventListener("message", onMessage);
       if (editing) finishEdit(false);
       document.removeEventListener("click", onClick, true);
@@ -509,6 +601,8 @@ function createBridge(origins: string[]): Bridge {
       studioOrigin = null;
     },
   };
+  shared.active = bridge;
+  return bridge;
 }
 
 /**

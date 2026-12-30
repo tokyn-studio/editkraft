@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { render, cleanup, fireEvent } from "@testing-library/react";
 import { createMessage } from "@editkraft/schema";
 import { EditkraftSourceBridge } from "./bridge";
@@ -78,7 +78,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   window.sessionStorage.clear();
+  // Pro-Load-Zustand der Bridge: jeder Test ist ein frischer "Seiten-Load".
+  delete (window as unknown as Record<string, unknown>).__editkraftGitBridge;
   if (realParent) Object.defineProperty(window, "parent", realParent);
 });
 
@@ -273,14 +276,244 @@ describe("EditkraftSourceBridge", () => {
     expect(second.context.after).toBe("Premium ".repeat(20).slice(0, 80));
     expect(second.context.after).toHaveLength(80);
 
-    // Position bezieht sich auf den ORIGINAL-Text beim Edit-Start: nach dem
-    // ersten Edit gibt es nur noch zwei "49 €".
+    // Position bezieht sich auf die ORIGINAL-Seite: der lokal schon geänderte
+    // zweite Preis zählt weiter als "49 €".
     fireEvent.click(prices[2]!);
     prices[2]!.textContent = "99 €";
     fireEvent.blur(prices[2]!);
     const third = sent("ek:git-text-edit")[1];
     expect(third.oldText).toBe("49 €");
-    expect(third.occurrence).toEqual({ index: 1, total: 2 });
+    expect(third.occurrence).toEqual({ index: 2, total: 3 });
+  });
+
+  it("context/occurrence beschreiben die Originalseite, nicht ungespeicherte Edits der Nachbarn", () => {
+    embed();
+    const { container } = render(<Pricing />);
+    fromStudio(createMessage("ek:git-hello", {}));
+    const names = container.querySelectorAll("span");
+    const prices = container.querySelectorAll("b");
+
+    // Nachbarn lokal ändern: Name davor, Preis danach – einen davon sogar leeren.
+    fireEvent.click(names[1]!);
+    names[1]!.textContent = "Plus EDITED";
+    fireEvent.blur(names[1]!);
+    fireEvent.click(prices[1]!);
+    prices[1]!.textContent = "";
+    fireEvent.blur(prices[1]!);
+    const [nameEdit, priceEdit] = sent("ek:git-text-edit");
+    expect(priceEdit.context.before).toBe("Plus"); // nicht "Plus EDITED"
+
+    fireEvent.click(prices[0]!);
+    prices[0]!.textContent = "39 €";
+    fireEvent.blur(prices[0]!);
+    const basic = sent("ek:git-text-edit")[2];
+    expect(basic.context).toEqual({ before: "Basic", after: "Plus" });
+    expect(basic.occurrence).toEqual({ index: 0, total: 3 }); // geleerter Preis zählt weiter mit
+
+    // Erneuter Edit desselben Elements: Position anhand seines Originals.
+    fireEvent.click(names[1]!);
+    names[1]!.textContent = "Plus AGAIN";
+    fireEvent.blur(names[1]!);
+    const again = sent("ek:git-text-edit")[3];
+    expect(again.oldText).toBe("Plus EDITED");
+    expect(again.occurrence).toEqual({ index: 0, total: 1 });
+    expect(again.context).toEqual({ before: "49 €", after: "49 €" });
+
+    // Nach dem Revert aller Edits eines Elements gilt wieder der DOM-Text.
+    fromStudio(createMessage("ek:git-revert", { editId: again.editId }));
+    fromStudio(createMessage("ek:git-revert", { editId: nameEdit.editId }));
+    expect(names[1]!.textContent).toBe("Plus");
+    fromStudio(createMessage("ek:git-revert", { editId: priceEdit.editId }));
+    fireEvent.click(prices[2]!);
+    prices[2]!.textContent = "99 €";
+    fireEvent.blur(prices[2]!);
+    expect(sent("ek:git-text-edit")[4].occurrence).toEqual({ index: 2, total: 3 });
+  });
+
+  it("genau ein ek:git-ready pro Hello – auch unter React StrictMode", () => {
+    embed();
+    render(
+      <StrictMode>
+        <Page />
+      </StrictMode>,
+    );
+    fromStudio(createMessage("ek:git-hello", {}));
+    expect(sent("ek:git-ready")).toHaveLength(1);
+    fromStudio(createMessage("ek:git-hello", {}));
+    expect(sent("ek:git-ready")).toHaveLength(2);
+    // Nur ein Listener-Satz / eine UI aktiv.
+    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(2);
+  });
+
+  it("Reload: meldet sich einmal selbst, das folgende Hello löst kein zweites Ready aus", () => {
+    embed();
+    vi.useFakeTimers();
+    window.sessionStorage.setItem("editkraft:git-studio-origin", STUDIO);
+    const { container } = render(
+      <StrictMode>
+        <Page />
+      </StrictMode>,
+    );
+    // Re-Announce nach Full-Reload funktioniert ohne Hello – trotz StrictMode-Doppelmount nur einmal.
+    expect(sent("ek:git-ready")).toHaveLength(1);
+    fireEvent.click(container.querySelector("h1")!);
+    expect(container.querySelector("h1")!.hasAttribute("contenteditable")).toBe(true);
+    fireEvent.keyDown(container.querySelector("h1")!, { key: "Escape" });
+
+    // Hello des Studios zum selben Load: schon beantwortet.
+    fromStudio(createMessage("ek:git-hello", {}));
+    expect(sent("ek:git-ready")).toHaveLength(1);
+    // Jedes weitere Hello wird normal beantwortet.
+    fromStudio(createMessage("ek:git-hello", {}));
+    expect(sent("ek:git-ready")).toHaveLength(2);
+  });
+
+  it("Reload: ein spätes Hello (nach dem Dedupe-Fenster) wird beantwortet", () => {
+    embed();
+    vi.useFakeTimers();
+    window.sessionStorage.setItem("editkraft:git-studio-origin", STUDIO);
+    render(<Page />);
+    expect(sent("ek:git-ready")).toHaveLength(1);
+    vi.advanceTimersByTime(6000);
+    fromStudio(createMessage("ek:git-hello", {}));
+    expect(sent("ek:git-ready")).toHaveLength(2);
+  });
+
+  it("zwei eingebundene Bridges registrieren nur einen Listener-Satz", () => {
+    embed();
+    const { container, unmount } = render(
+      <>
+        <Page />
+        <EditkraftSourceBridge studioOrigins={[STUDIO]} />
+      </>,
+    );
+    fromStudio(createMessage("ek:git-hello", {}));
+    expect(sent("ek:git-ready")).toHaveLength(1);
+    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(2);
+    const h1 = container.querySelector("h1")!;
+    fireEvent.click(h1);
+    h1.textContent = "Once";
+    fireEvent.blur(h1);
+    expect(sent("ek:git-text-edit")).toHaveLength(1);
+    unmount();
+    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(0);
+  });
+
+  it("Inline-Elemente im editierten Text erzeugen keine Leerzeichen (pro Buchstabe verpackte Spans)", () => {
+    embed();
+    const { container } = render(<Page />);
+    fromStudio(createMessage("ek:git-hello", {}));
+    const h1 = container.querySelector("h1")!;
+    fireEvent.click(h1);
+    // Während des Tippens landet jeder Buchstabe in einem eigenen Inline-Element
+    // (Browser-/Animations-Wrapper, auch inline-block).
+    h1.replaceChildren(
+      ...Array.from("Lass Dein").map((char, i) => {
+        const span = document.createElement(i % 2 ? "span" : "font");
+        if (i === 2) span.style.display = "inline-block";
+        span.textContent = char;
+        return span;
+      }),
+    );
+    fireEvent.blur(h1);
+    expect(sent("ek:git-text-edit")[0].newText).toBe("Lass Dein");
+  });
+
+  it("Block-Kinder und <br> trennen im editierten Text weiterhin", () => {
+    embed();
+    const { container } = render(<Page />);
+    fromStudio(createMessage("ek:git-hello", {}));
+    const h1 = container.querySelector("h1")!;
+    fireEvent.click(h1);
+    h1.innerHTML = "One<div>Two</div>Three<br>Four<b>Five</b>";
+    fireEvent.blur(h1);
+    expect(sent("ek:git-text-edit")[0].newText).toBe("One Two Three FourFive");
+  });
+
+  it("Alt-Klick auf Text IN einem Link startet das Bearbeiten und verhindert die Navigation", () => {
+    embed();
+    const { container } = render(
+      <main>
+        <a href="/pricing">
+          <span data-ek-loc="app/nav.tsx:1:0">Pricing</span>
+        </a>
+        <EditkraftSourceBridge studioOrigins={[STUDIO]} />
+      </main>,
+    );
+    fromStudio(createMessage("ek:git-hello", {}));
+    const a = container.querySelector("a")!;
+    const span = a.querySelector("span")!;
+    // Der Link selbst sieht, ob die Bridge die Navigation verhindert hat.
+    let seenByLink: boolean | null = null;
+    a.addEventListener("click", (e) => { seenByLink = e.defaultPrevented; e.preventDefault(); });
+
+    const plain = new MouseEvent("click", { bubbles: true, cancelable: true });
+    span.dispatchEvent(plain);
+    expect(seenByLink).toBe(false); // normaler Klick: Bridge greift nicht ein → Navigation
+    expect(span.hasAttribute("contenteditable")).toBe(false);
+
+    seenByLink = null;
+    const alt = new MouseEvent("click", { bubbles: true, cancelable: true, altKey: true });
+    span.dispatchEvent(alt);
+    expect(alt.defaultPrevented).toBe(true);
+    expect(seenByLink).toBeNull(); // in der Capture-Phase gestoppt: der Link-Handler läuft gar nicht
+    expect(span.getAttribute("contenteditable")).toBe("plaintext-only");
+
+    // Klick ins editierte Label (Cursor setzen) navigiert ebenfalls nicht.
+    const inside = new MouseEvent("click", { bubbles: true, cancelable: true });
+    span.dispatchEvent(inside);
+    expect(inside.defaultPrevented).toBe(true);
+    span.textContent = "Plans";
+    fireEvent.keyDown(span, { key: "Enter" });
+    expect(sent("ek:git-text-edit")[0]).toMatchObject({ oldText: "Pricing", newText: "Plans", tag: "span" });
+  });
+
+  it("zusammengesetzter Text (data-ek-mixed): Outline + Hinweis-Pill, nicht editierbar, keine Nachricht", () => {
+    embed();
+    const { container } = render(
+      <main>
+        <h2 data-ek-loc="app/footer.tsx:1:0">Contact</h2>
+        <p data-ek-loc="app/footer.tsx:2:0" data-ek-mixed="1">© {2026} {"Acme"} · {"Berlin"}</p>
+        <a href="/imprint"><small data-ek-loc="app/footer.tsx:3:0" data-ek-mixed="1">Imprint {2026}</small></a>
+        <div data-ek-loc="app/footer.tsx:4:0" data-ek-mixed="1"><i>a</i><i>b</i></div>
+        <span data-ek-loc="app/footer.tsx:5:0">Last</span>
+        <EditkraftSourceBridge studioOrigins={[STUDIO]} />
+      </main>,
+    );
+    fromStudio(createMessage("ek:git-hello", {}));
+    post.mockClear();
+    const p = container.querySelector("p")!;
+    const pill = document.querySelector("button[data-ek-git-ui]") as HTMLButtonElement;
+
+    fireEvent.mouseOver(p);
+    expect(p.getAttribute("data-ek-git-hover")).toBe("mixed");
+    expect(pill.style.display).toBe("block");
+    expect(pill.textContent).toBe("This text is assembled from several parts and can't be edited here");
+
+    fireEvent.click(p);
+    p.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, altKey: true }));
+    fireEvent.click(pill);
+    expect(p.hasAttribute("contenteditable")).toBe(false);
+
+    // In einem Link: Navigation bleibt, auch Alt-Klick editiert nicht.
+    const small = container.querySelector("small")!;
+    const alt = new MouseEvent("click", { bubbles: true, cancelable: true, altKey: true });
+    container.querySelector("a")!.addEventListener("click", (e) => e.preventDefault(), { once: true });
+    small.dispatchEvent(alt);
+    expect(small.hasAttribute("contenteditable")).toBe(false);
+
+    // Container mit Kind-Elementen bleibt unauffällig (kein Hinweis auf Layout-Wrappern).
+    const div = container.querySelector("div")!;
+    fireEvent.mouseOver(div);
+    expect(div.hasAttribute("data-ek-git-hover")).toBe(false);
+    expect(post).not.toHaveBeenCalled();
+
+    // Zusammengesetzte Texte sind keine Nachbarn für den Kontext.
+    const h2 = container.querySelector("h2")!;
+    fireEvent.click(h2);
+    h2.textContent = "Get in touch";
+    fireEvent.blur(h2);
+    expect(sent("ek:git-text-edit")[0].context).toEqual({ before: null, after: "Last" });
   });
 
   it("context ist null vor dem ersten und nach dem letzten Element", () => {

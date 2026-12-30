@@ -5,6 +5,9 @@ export const SOURCE_LOC_ATTR = "data-ek-loc";
 /** Markiert Container, deren Inhalt per `dangerouslySetInnerHTML` gerendert wird
  *  (formatierter Text). Die Bridge zeigt sie an, macht sie aber noch nicht editierbar. */
 export const SOURCE_RICH_ATTR = "data-ek-rich";
+/** Markiert Elemente, deren Text aus mehreren Quellen zusammengesetzt ist
+ *  (`© {year} {name}`): kein einzelnes Literal im Quelltext, daher nicht inline editierbar. */
+export const SOURCE_MIXED_ATTR = "data-ek-mixed";
 
 // Host-Elemente, die nie sinnvoll editierbar sind (Dokument-Gerüst, Metadaten,
 // Code). Sie bekommen kein Attribut, damit `annotated` nur echte Inhalte zählt.
@@ -59,6 +62,24 @@ function hasEditableChild(children: Node[]): boolean {
   );
 }
 
+/** Text aus mehreren Teilen: mehr als eine Expression oder Text gemischt mit
+ *  einer Expression. Reine Abstands-Expressions (`{" "}`) zählen nicht. */
+function hasMixedChildren(children: Node[]): boolean {
+  let texts = 0;
+  let expressions = 0;
+  for (const child of children) {
+    if (child.type === "JSXText") {
+      if (String(child.value).trim() !== "") texts++;
+    } else if (child.type === "JSXExpressionContainer") {
+      const expression = child.expression as Node | undefined;
+      if (!expression || expression.type === "JSXEmptyExpression") continue;
+      if (expression.type === "StringLiteral" && String(expression.value).trim() === "") continue;
+      expressions++;
+    }
+  }
+  return expressions > 1 || (expressions === 1 && texts > 0);
+}
+
 function escapeAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 }
@@ -71,7 +92,8 @@ function escapeAttr(value: string): string {
  * nicht-leeren JSXText- oder einem JSXExpressionContainer-Kind sowie `<img>` und
  * `<Image>`. `<Link>` (next/link reicht unbekannte Props an sein `<a>` durch) wird
  * wie ein Host-Element behandelt. Host-Elemente mit `dangerouslySetInnerHTML`
- * bekommen zusätzlich `data-ek-rich="1"`. Andere Komponenten bleiben unberührt. Das Attribut wird per
+ * bekommen zusätzlich `data-ek-rich="1"`, Elemente mit zusammengesetztem Text
+ * (mehrere Expressions oder Text + Expression) `data-ek-mixed="1"`. Andere Komponenten bleiben unberührt. Das Attribut wird per
  * String-Splice direkt hinter dem Tag-Namen eingefügt – der restliche Quelltext
  * und alle Zeilennummern bleiben identisch. Nicht parsebarer Code und Dateien
  * ohne JSX kommen unverändert zurück.
@@ -129,7 +151,11 @@ export function annotateSource(code: string, relPath: string): string {
     const pos = typeArgs ? typeArgs.end : name.end;
     const { line, column } = opening.loc.start;
     const rich = isRich && !hasAttr(SOURCE_RICH_ATTR) ? ` ${SOURCE_RICH_ATTR}="1"` : "";
-    inserts.push({ pos, text: ` ${SOURCE_LOC_ATTR}="${file}:${line}:${column}"${rich}` });
+    const mixed =
+      !isImage && !isRich && !hasAttr(SOURCE_MIXED_ATTR) && hasMixedChildren(node.children as Node[])
+        ? ` ${SOURCE_MIXED_ATTR}="1"`
+        : "";
+    inserts.push({ pos, text: ` ${SOURCE_LOC_ATTR}="${file}:${line}:${column}"${rich}${mixed}` });
   });
 
   if (inserts.length === 0) return code;
