@@ -138,6 +138,19 @@ Spalten. Deskriptoren + Draft-Werte fließen zur Laufzeit über die Bridge
 einzige Quelle. Nicht lokalisiert in v1 (V2: `locale`-Spalte analog
 `ek_pages`).
 
+## ADR-020: Collection-Items – Spalten-GRANT statt Tabellen-GRANT
+`ek_collection_items` hatte für anon/authenticated einen Tabellen-`select` und
+nur die Zeilen-Policy `published_data is not null`. RLS filtert Zeilen, keine
+Spalten: von jedem bereits veröffentlichten Item war damit auch `draft_data`
+(unveröffentlichte Änderungen) mit dem Anon-Key lesbar. Fix nach dem Muster von
+ADR-019, als EIGENE Migration `editkraft_collection_item_draft_privacy` (bereits
+ausgelieferte Migrationen bleiben unverändert): `revoke all` für
+anon/authenticated, danach `select` nur auf `COLLECTION_ITEM_PUBLIC_COLUMNS`
+(alles außer `draft_data`). Allowlist statt „alles außer": eine künftige Spalte
+ist erst nach bewusster Freigabe öffentlich. Die Loader selektieren nur diese
+Spalten; Draft-Zugriffe laufen ausschließlich über service_role. Idempotent,
+ohne Datenänderung; Bestandsseiten müssen die Migration einspielen.
+
 ## Offene TODOs (Nicht-Ziele dieses Repos, bewusst verschoben)
 - Playwright-Browser-Smoke der Example-App (aktuell: Integrationstest + Next-Build).
 - Overlays für tief verschachtelte Slots (aktuell: Klick-Overlay je Block, rekursiv).

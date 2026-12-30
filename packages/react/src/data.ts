@@ -260,7 +260,15 @@ export interface CollectionItemOptions extends CollectionCacheOptions {
   defaultLocale?: string;
 }
 
-/** Select ohne `meta` — der Stand vor der collection-item-history-Migration. */
+/**
+ * Select ohne `meta` — der Stand vor der collection-item-history-Migration.
+ *
+ * WICHTIG: anon/authenticated haben auf `ek_collection_items` nur einen
+ * SPALTEN-Grant (Migration `editkraft_collection_item_draft_privacy`, siehe
+ * `COLLECTION_ITEM_PUBLIC_COLUMNS` in `@editkraft/schema`). Hier dürfen nur
+ * diese Spalten stehen — nie `*` und nie `draft_data`, sonst antwortet
+ * Postgres mit 42501 (permission denied).
+ */
 const COLLECTION_ITEM_SELECT_LEGACY = "id, slug, locale, published_data, published_at, sort_order";
 const COLLECTION_ITEM_SELECT = `${COLLECTION_ITEM_SELECT_LEGACY}, meta`;
 
@@ -276,7 +284,7 @@ async function withMetaFallback<T>(
   run: (select: string) => PromiseLike<QueryResult<T>>,
 ): Promise<QueryResult<T>> {
   const result = await run(COLLECTION_ITEM_SELECT);
-  if (result.error && isMissingMetaColumn(result.error)) {
+  if (result.error && (isMissingMetaColumn(result.error) || isPermissionDenied(result.error))) {
     return run(COLLECTION_ITEM_SELECT_LEGACY);
   }
   return result;
@@ -284,6 +292,15 @@ async function withMetaFallback<T>(
 
 function isMissingMetaColumn(error: { code?: string; message: string }): boolean {
   return error.code === "42703" && /\bmeta\b/.test(error.message);
+}
+
+/**
+ * 42501: `meta` existiert, ist für anon aber (noch) nicht freigegeben — die
+ * Draft-Privacy-Migration lief vor der History-Migration. Ohne `meta` erneut
+ * versuchen; schlägt auch das fehl, kommt der Fehler normal beim Aufrufer an.
+ */
+function isPermissionDenied(error: { code?: string; message: string }): boolean {
+  return error.code === "42501";
 }
 
 function collectionError(slug: string, message: string): EditkraftError {

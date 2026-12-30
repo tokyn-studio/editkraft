@@ -406,6 +406,90 @@ grant all on public.ek_collection_item_versions to service_role;
 `;
 }
 
+/**
+ * Öffentliche Spalten von `ek_collection_items` – alles außer `draft_data`.
+ * Die Loader in `@editkraft/react` selektieren ausschließlich hieraus.
+ */
+export const COLLECTION_ITEM_PUBLIC_COLUMNS = [
+  "id",
+  "collection_id",
+  "slug",
+  "locale",
+  "translation_group_id",
+  "published_data",
+  "published_at",
+  "sort_order",
+  "created_at",
+  "updated_at",
+  "meta",
+] as const;
+
+/**
+ * Collection-item draft privacy. `collectionsMigration()` gave anon and
+ * authenticated a TABLE-level `select` on `ek_collection_items`; the row policy
+ * (`published_data is not null`) hides never-published items, but RLS filters
+ * rows, not columns — so the unpublished edits (`draft_data`) of every item
+ * that is already published were readable with the public anon key.
+ *
+ * Same fix as `ek_globals` (ADR-009 principle): revoke the table-level
+ * privileges and grant `select` on the published columns only. `draft_data`
+ * is then readable by service_role alone (Studio, draft preview route).
+ *
+ * Ships as its OWN migration — editing `collectionsMigration()` in place would
+ * never reach installations that already ran it. Idempotent and safe on
+ * existing databases: no data is touched; the column list is intersected with
+ * the columns that actually exist (so it also runs where `meta` from
+ * `editkraft_collection_item_history` is missing), and re-running it yields
+ * the same privileges.
+ */
+export function collectionItemDraftPrivacyMigration(): string {
+  const columns = COLLECTION_ITEM_PUBLIC_COLUMNS.map((column) => `'${column}'`).join(", ");
+  return `-- Editkraft: unpublished collection-item edits (draft_data) are no longer
+-- readable with the anon key. Replaces the table-level select grant on
+-- ek_collection_items with a column-level grant on the published columns.
+-- No data is changed; safe to run on existing installations and to re-run.
+
+do $$
+declare
+  public_columns text;
+begin
+  if to_regclass('public.ek_collection_items') is null then
+    return;
+  end if;
+
+  -- Removes the table-level grant (and Supabase's default privileges) together
+  -- with any column-level grants from an earlier run.
+  revoke all on public.ek_collection_items from anon, authenticated;
+
+  select string_agg(quote_ident(column_name), ', ' order by ordinal_position)
+    into public_columns
+    from information_schema.columns
+   where table_schema = 'public'
+     and table_name = 'ek_collection_items'
+     and column_name in (${columns});
+
+  if public_columns is not null then
+    execute format(
+      'grant select (%s) on public.ek_collection_items to anon, authenticated',
+      public_columns
+    );
+  end if;
+
+  grant all on public.ek_collection_items to service_role;
+
+  -- Unchanged, restated so this migration is self-contained: anon/authenticated
+  -- only ever see rows that have a published snapshot.
+  alter table public.ek_collection_items enable row level security;
+
+  drop policy if exists "ek public reads published collection items" on public.ek_collection_items;
+  create policy "ek public reads published collection items"
+    on public.ek_collection_items for select
+    to anon, authenticated
+    using (published_data is not null);
+end $$;
+`;
+}
+
 /** Eine ek_-Migration: `name` ist der Dateinamens-Suffix ohne Timestamp. */
 export interface EkMigration {
   name: string;
@@ -414,7 +498,8 @@ export interface EkMigration {
 
 /**
  * Alle ek_-Migrationen in Anwendungs-Reihenfolge (init → i18n → globals →
- * symbols → collections → collection item history). `name` entspricht exakt
+ * symbols → collections → collection item history → collection item draft
+ * privacy). `name` entspricht exakt
  * dem Suffix, den das CLI für die Dateinamen nutzt (`<timestamp>_<name>.sql`)
  * — Konsumenten wie das Studio schreiben ihn 1:1 in
  * `supabase_migrations.schema_migrations`.
@@ -428,6 +513,7 @@ export function ekMigrations(options?: { defaultLocale?: string }): EkMigration[
     { name: "editkraft_symbols", sql: symbolsMigration() },
     { name: "editkraft_collections", sql: collectionsMigration(defaultLocale) },
     { name: "editkraft_collection_item_history", sql: collectionItemHistoryMigration() },
+    { name: "editkraft_collection_item_draft_privacy", sql: collectionItemDraftPrivacyMigration() },
   ];
 }
 

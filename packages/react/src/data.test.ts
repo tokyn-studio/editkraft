@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { defineGlobals, ekText } from "@editkraft/schema";
+import { COLLECTION_ITEM_PUBLIC_COLUMNS, defineGlobals, ekText } from "@editkraft/schema";
 import {
   loadPublishedPage,
   loadDraftContent,
@@ -887,6 +887,95 @@ describe("Collections — SEO-meta", () => {
     // Erst mit meta versucht, dann ohne wiederholt.
     expect(selects.some((c) => /\bmeta\b/.test(c))).toBe(true);
     expect(selects.some((c) => !/\bmeta\b/.test(c))).toBe(true);
+  });
+});
+
+describe("Collections — Spalten-Grant (draft_data ist für anon nicht lesbar)", () => {
+  // Wie PostgREST mit dem Spalten-GRANT aus `editkraft_collection_item_draft_privacy`:
+  // jede Spalte außerhalb der Freigabe (auch `*`) → 42501.
+  const GRANTED = new Set<string>(COLLECTION_ITEM_PUBLIC_COLUMNS);
+  const denied = { code: "42501", message: "permission denied for table ek_collection_items" };
+
+  function anonDb(options: { metaGranted?: boolean } = {}, seen: string[] = []): SupabaseClient {
+    const granted = new Set(GRANTED);
+    if (options.metaGranted === false) granted.delete("meta");
+    const inner = fakeCollectionsDb({
+      ek_collections: [blogCollection],
+      // Der Fake projiziert nicht: ohne Freigabe liefert er `meta` gar nicht erst aus.
+      ek_collection_items:
+        options.metaGranted === false
+          ? blogItems
+          : blogItems.map((item) => ({ ...item, meta: { title: "SEO" } })),
+    });
+    return {
+      from(table: string) {
+        const builder = inner.from(table) as unknown as Record<string, unknown>;
+        if (table !== "ek_collection_items") return builder as never;
+        let forbidden = false;
+        const use = (column: string) => {
+          seen.push(column);
+          if (!granted.has(column)) forbidden = true;
+        };
+        const wrap = (method: string, columnsOf: (...args: never[]) => string[]) => {
+          const original = builder[method] as (...args: unknown[]) => unknown;
+          builder[method] = (...args: unknown[]) => {
+            columnsOf(...(args as never[])).forEach(use);
+            original(...args);
+            return builder;
+          };
+        };
+        wrap("select", (cols: string) => cols.split(",").map((c) => c.trim()));
+        wrap("eq", (column: string) => [column]);
+        wrap("not", (column: string) => [column]);
+        wrap("order", (column: string) => [column]);
+        const maybeSingle = builder.maybeSingle as () => Promise<unknown>;
+        const then = builder.then as (resolve: (v: unknown) => void) => unknown;
+        builder.maybeSingle = async () => (forbidden ? { data: null, error: denied } : maybeSingle());
+        builder.then = (resolve: (v: unknown) => void) =>
+          forbidden ? resolve({ data: null, error: denied }) : then(resolve);
+        return builder as never;
+      },
+    } as unknown as SupabaseClient;
+  }
+
+  it("getCollection / getCollectionItem lesen nur freigegebene Spalten", async () => {
+    const seen: string[] = [];
+    const supabase = anonDb({}, seen);
+    const items = await getCollection(supabase, "blog", { locale: "de" });
+    expect(items.length).toBeGreaterThan(0);
+    expect(items[0]!.meta).toEqual({ title: "SEO" });
+    const item = await getCollectionItem(supabase, "blog", "hello-world", { locale: "de" });
+    expect(item?.data.title).toBe("Hallo Welt");
+    await getCollection(supabase, "blog", { order: { column: "published_at", ascending: false }, limit: 1 });
+    await getCollectionItem(supabase, "blog", "hello-world");
+
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen).not.toContain("*");
+    expect(seen).not.toContain("draft_data");
+    expect(seen.filter((column) => !GRANTED.has(column))).toEqual([]);
+  });
+
+  it("der Fake verhält sich wie Postgres: draft_data und * scheitern mit 42501", async () => {
+    for (const columns of ["*", "id, draft_data"]) {
+      const result = await (anonDb().from("ek_collection_items").select(columns) as unknown as Promise<{
+        error: unknown;
+      }>);
+      expect(result.error).toEqual(denied);
+    }
+  });
+
+  it("meta noch nicht freigegeben (Privacy- vor History-Migration): Fallback ohne meta", async () => {
+    const supabase = anonDb({ metaGranted: false });
+    const item = await getCollectionItem(supabase, "blog", "hello-world", { locale: "de" });
+    expect(item?.data.title).toBe("Hallo Welt");
+    expect(item?.meta).toEqual({});
+    expect((await getCollection(supabase, "blog", { locale: "de" })).length).toBeGreaterThan(0);
+  });
+
+  it("ein Sortieren nach draft_data scheitert sichtbar statt Drafts preiszugeben", async () => {
+    await expect(
+      getCollection(anonDb(), "blog", { order: { column: "draft_data" } }),
+    ).rejects.toThrow(/permission denied/);
   });
 });
 

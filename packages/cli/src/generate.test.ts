@@ -17,6 +17,7 @@ describe("generateFiles", () => {
       "supabase/migrations/20260101000003_editkraft_symbols.sql",
       "supabase/migrations/20260101000004_editkraft_collections.sql",
       "supabase/migrations/20260101000005_editkraft_collection_item_history.sql",
+      "supabase/migrations/20260101000006_editkraft_collection_item_draft_privacy.sql",
       "editkraft.config.ts",
       "blocks/registry.ts",
       "blocks/Hero.tsx",

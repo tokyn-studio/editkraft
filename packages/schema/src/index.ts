@@ -154,6 +154,8 @@ export {
   symbolsMigration,
   collectionsMigration,
   collectionItemHistoryMigration,
+  collectionItemDraftPrivacyMigration,
+  COLLECTION_ITEM_PUBLIC_COLUMNS,
   ekMigrations,
   EK_MIGRATIONS,
   type EkMigration,
