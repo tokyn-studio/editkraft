@@ -121,10 +121,12 @@ export type EkGlobalUpdateMessage = z.infer<typeof ekGlobalUpdateMessage>;
 //
 //   site → studio: ek:git-ready, ek:git-navigated, ek:git-text-edit, ek:git-rich-edit,
 //                  ek:git-image-pick, ek:git-scroll, ek:git-key,
-//                  ek:git-list-op, ek:git-section-op (Struktur: Listen und Sektionen)
+//                  ek:git-list-op, ek:git-section-op (Struktur: Listen und Sektionen),
+//                  ek:git-lists (welche Listen lassen sich ändern?)
 //   studio → site: ek:git-hello (Handshake), ek:git-image-set, ek:git-revert,
 //                  ek:git-mark-unresolvable, ek:git-get-scroll, ek:git-set-scroll,
-//                  ek:git-structure (Listen-/Sektions-Werkzeuge ein-/ausschalten)
+//                  ek:git-structure (Listen-/Sektions-Werkzeuge ein-/ausschalten),
+//                  ek:git-list-tools (Antwort auf ek:git-lists)
 
 /** Studio → Site: Handshake. Die Site antwortet mit `ek:git-ready`. */
 export const ekGitHelloMessage = z.object({
@@ -337,11 +339,16 @@ export type EkGitKeyMessage = z.infer<typeof ekGitKeyMessage>;
  * Standard ist AUS: die Bridge zeigt sie erst nach `enabled: true` (Antwort des
  * Studios auf `ek:git-ready`, wenn die Site das Recht vergeben hat). Ein älteres
  * Studio, das Struktur-Operationen nicht versteht, sendet die Nachricht nie.
+ *
+ * `checked: true`: das Studio beantwortet `ek:git-lists`. Die Bridge fragt dann
+ * nach und zeigt an Listen nur, was `ek:git-list-tools` erlaubt. Fehlt das Feld
+ * (älteres Studio), zeigt sie an jeder Liste alle Werkzeuge.
  */
 export const ekGitStructureMessage = z.object({
   ...base,
   type: z.literal("ek:git-structure"),
   enabled: z.boolean(),
+  checked: z.boolean().optional(),
 });
 export type EkGitStructureMessage = z.infer<typeof ekGitStructureMessage>;
 
@@ -353,6 +360,50 @@ export const ekGitItemFingerprint = z.object({
   images: z.array(z.string().max(2000)).max(12),
 });
 export type EkGitItemFingerprint = z.infer<typeof ekGitItemFingerprint>;
+
+/**
+ * Site → Studio: die sichtbaren Listen der Seite, nach dem Laden, nach einer
+ * Navigation oder wenn neue Listen erscheinen (nur nach `checked: true`).
+ * `id` vergibt die Bridge; `listLoc`/`listSrc` wie bei `ek:git-list-op`; `items`
+ * = Fingerprints ALLER Einträge in DOM-Reihenfolge. Höchstens 200 Einträge je
+ * Nachricht; längere Listen fragt die Bridge nicht an (keine Werkzeuge).
+ */
+export const ekGitListsMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-lists"),
+  lists: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(40),
+        listLoc: z.string().min(1).max(500),
+        listSrc: z.string().max(80).optional(),
+        items: z.array(ekGitItemFingerprint).min(1).max(200),
+      }),
+    )
+    .min(1)
+    .max(30),
+});
+export type EkGitListsMessage = z.infer<typeof ekGitListsMessage>;
+
+/**
+ * Studio → Site: Antwort auf `ek:git-lists`. Je Liste, ob ein Eintrag angefügt
+ * werden darf, und je Eintrag die erlaubten Änderungen. Nie Gründe, Pfade oder
+ * Quelltext. Nur eine Auskunft: beim Speichern prüft das Studio erneut.
+ */
+export const ekGitListToolsMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-list-tools"),
+  lists: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(40),
+        add: z.boolean(),
+        items: z.array(z.array(z.enum(["move", "duplicate", "remove"])).max(3)).max(200),
+      }),
+    )
+    .max(30),
+});
+export type EkGitListToolsMessage = z.infer<typeof ekGitListToolsMessage>;
 
 /**
  * Site → Studio: Eintrag einer datengetriebenen Liste (`items.map(…)`) verschoben,
@@ -444,6 +495,8 @@ export const ekMessage = z.discriminatedUnion("type", [
   ekGitListOpMessage,
   ekGitSectionOpMessage,
   ekGitStructureMessage,
+  ekGitListsMessage,
+  ekGitListToolsMessage,
 ]);
 
 export type EkReadyMessage = z.infer<typeof ekReadyMessage>;

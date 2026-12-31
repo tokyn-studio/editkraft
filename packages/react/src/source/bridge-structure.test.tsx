@@ -390,3 +390,109 @@ describe("Struktur: Sektionen", () => {
     expect(document.querySelector("[data-ek-git-structure]")).toBeNull();
   });
 });
+
+describe("Struktur: nur anbieten, was das Studio erlaubt (`checked`)", () => {
+  const shown = (command: string) => visible(command) && button(command).style.display !== "none";
+  const bar = () => ["item-up", "item-down", "item-duplicate", "item-remove", "item-add"].filter(shown);
+  const answer = (add: boolean, ...items: ("move" | "duplicate" | "remove")[][]) => {
+    const { lists } = sent("ek:git-lists").at(-1);
+    fromStudio(createMessage("ek:git-list-tools", { lists: [{ id: lists[0].id, add, items }] }));
+  };
+  const begin = (page = <Page />) => {
+    const view = render(page);
+    fromStudio(createMessage("ek:git-hello", {}));
+    fromStudio(createMessage("ek:git-structure", { enabled: true, checked: true }));
+    return view;
+  };
+
+  it("fragt einmal nach allen Listen; bis zur Antwort keine Werkzeuge, danach sofort unter dem Zeiger", () => {
+    begin();
+    const [message, ...more] = sent("ek:git-lists");
+    expect(more).toEqual([]);
+    expect(parseMessage(message)).toEqual(message);
+    expect(message.lists).toEqual([
+      expect.objectContaining({
+        listLoc: LIST,
+        listSrc: "team",
+        items: ["Ada", "Bob", "Cyd"].map((name) => ({ texts: [name, "More"], images: [`/team/${name}.jpg`] })),
+      }),
+    ]);
+    over(item("Bob"));
+    over(item("Ada"));
+    expect(sent("ek:git-lists")).toHaveLength(1);
+    expect(bar()).toEqual([]);
+    // Die Sektion darum herum ist davon unabhängig.
+    expect(visible("section-up")).toBe(true);
+    answer(true, ["move", "duplicate", "remove"], ["move"], []);
+    expect(bar()).toEqual(["item-up", "item-down", "item-duplicate", "item-remove", "item-add"]);
+    over(item("Bob"));
+    expect(bar()).toEqual(["item-up", "item-down", "item-add"]);
+    over(item("Cyd"));
+    expect(bar()).toEqual(["item-add"]);
+  });
+
+  it("nichts erlaubt → keine Leiste, nicht im Tastatur-Einstieg, keine erneute Anfrage", () => {
+    begin(
+      <div>
+        <Page />
+      </div>,
+    );
+    answer(false, [], [], []);
+    over(item("Ada"));
+    expect(bar()).toEqual([]);
+    expect(sent("ek:git-lists")).toHaveLength(1);
+    expect(sent("ek:git-list-op")).toEqual([]);
+  });
+
+  it("Kopie und neuer Eintrag erben die Auskunft; Antworten zu fremden Anfragen zählen nicht", () => {
+    begin();
+    fromStudio(createMessage("ek:git-list-tools", { lists: [{ id: "other", add: true, items: [["move"], ["move"], ["move"]] }] }));
+    over(item("Ada"));
+    expect(bar()).toEqual([]);
+    answer(false, ["duplicate"], ["duplicate"], ["duplicate"]);
+    fireEvent.click(button("item-duplicate"));
+    expect(names()).toEqual(["Ada", "Ada", "Bob", "Cyd"]);
+    over(document.querySelectorAll("li h3")[1]!);
+    expect(bar()).toEqual(["item-duplicate"]);
+  });
+
+  it("nachgeladene Liste: Anfrage beim Überfahren", () => {
+    const view = begin(<Page team={[]} />);
+    expect(sent("ek:git-lists")).toEqual([]);
+    view.rerender(<Page team={["Eve"]} />);
+    over(item("Eve"));
+    expect(sent("ek:git-lists")).toHaveLength(1);
+    answer(true, ["move", "remove"]);
+    expect(bar()).toEqual(["item-up", "item-down", "item-remove", "item-add"]);
+    expect(button("item-remove").disabled).toBe(true);
+  });
+
+  it("dieselbe Liste an zweiter Stelle bleibt gesperrt, solange dort eine Änderung offen ist", () => {
+    const Twice = () => (
+      <main>
+        {["one", "two"].map((id) => (
+          <ul key={id} id={id}>
+            {["Ada", "Bob"].map((name) => (
+              <li key={name} data-ek-list={LIST} data-ek-item="">
+                <h3 data-ek-loc="src/components/Team.tsx:10:8">{name}</h3>
+              </li>
+            ))}
+          </ul>
+        ))}
+        <EditkraftSourceBridge studioOrigins={[STUDIO]} />
+      </main>
+    );
+    render(<Twice />);
+    fromStudio(createMessage("ek:git-hello", {}));
+    fromStudio(createMessage("ek:git-structure", { enabled: true }));
+    over(document.querySelector("#one h3")!);
+    fireEvent.click(button("item-down"));
+    fromStudio(createMessage("ek:git-structure", { enabled: false }));
+    fromStudio(createMessage("ek:git-structure", { enabled: true }));
+    over(document.querySelector("#two h3")!);
+    expect(visible("item-up")).toBe(false);
+    fromStudio(createMessage("ek:git-revert", { editId: sent("ek:git-list-op")[0].editId }));
+    over(document.querySelector("#two h3")!);
+    expect(visible("item-up")).toBe(true);
+  });
+});

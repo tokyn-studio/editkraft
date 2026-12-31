@@ -521,7 +521,7 @@ export function Team() {
 
 | Works | Refused |
 | --- | --- |
-| `const` array in the same file | the array arrives as a prop or function parameter |
+| `const` array in the same file | the array arrives as a function parameter, or as a prop that does not meet the conditions below |
 | import from a `.ts`/`.js` module or a `.json` file (also through an `index.ts`) | function calls, `fetch`, `useState` |
 | property path into an object literal: `content.faq` | chains: `.filter()`, `.sort()`, `.slice()`, `??` fallbacks |
 | `as const`, `satisfies`, simple destructuring | arrays with `...spread`, `let`, arrays changed later (`push`, assignment) |
@@ -529,11 +529,25 @@ export function Team() {
 | the array is only read elsewhere: `.map`, `.filter`, `.length`, `JSON.stringify` | the array is handed on: `<Slider items={team} />`, `sortByName(team)`, returned from a hook |
 | | single entries are addressed: `team[0]`, `team[active]`, `const [first] = team`, `other.map((o, i) => team[i])`, `typeof team` |
 
-The Studio checks every file that imports the array. Some lists allow only part
+An array passed as a prop (`<Team items={team} />`) is followed to the place that
+passes it when all of this holds:
+
+- The component is only ever used as static JSX: no `{...props}` spread, no
+  component registry (`SECTIONS[type]`), not passed around as a value.
+- The prop has no default value and the component only reads it.
+- Every array passed to it meets the rules above. With several callers, the item
+  needs a text that occurs in only one of their arrays.
+
+The Studio checks every file that imports the array, and refuses when it cannot
+rule out another use, for example an `import()` with a computed path. Some lists allow only part
 of the actions:
 
 - **Duplicate / add** are refused when a changed value has to exist elsewhere:
-  `ICONS[m.id]`, an `id` typed as `"web" | "seo"`, `getIcon(m.id)`.
+  `ICONS[m.id]`, an `id` typed as `"web" | "seo"`, `getIcon(m.id)`. A value passed
+  to a component (`<Icon id={m.id} />`) counts as such a lookup unless the
+  component's own code only displays it.
+- Items written as tuples (`["Title", "Text"]`) can be duplicated or added when
+  their elements are plain strings.
 - **Add** is refused for lists of image paths and when the code reads a fixed
   entry of a nested list (`m.images[0]`).
 - **Remove** is refused when an entry is looked up with `team.find(…)`.
@@ -621,7 +635,9 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-scroll` | site → Studio | `x`, `y` | `window.scrollX` / `window.scrollY` in CSS pixels. |
 | `ek:git-set-scroll` | Studio → site | `x`, `y` | Scroll there: clamped to the document size, no animation, repeated on the next two animation frames. |
 | `ek:git-key` | site → Studio | `key` | <kbd>Esc</kbd> was pressed inside the page while no edit was in progress. |
-| `ek:git-structure` | Studio → site | `enabled` | Switch the list and section tools on or off. Off until this arrives. |
+| `ek:git-structure` | Studio → site | `enabled`, `checked?` | Switch the list and section tools on or off. Off until this arrives. `checked: true`: the Studio answers `ek:git-lists`, and list tools stay hidden until it does. |
+| `ek:git-lists` | site → Studio | `lists: [{ id, listLoc, listSrc?, items }]` | The lists on the page, asking what may be changed. Sent after `checked: true`, after a navigation and when new lists appear. `items` = fingerprints of all items; at most 30 lists and 200 items per message. |
+| `ek:git-list-tools` | Studio → site | `lists: [{ id, add, items }]` | The answer: `add` per list, and per item the allowed `move` / `duplicate` / `remove`. Only these are shown. Carries no reasons, paths or source; saving is checked again. |
 | `ek:git-list-op` | site → Studio | `editId`, `listLoc`, `listSrc?`, `route`, `op`, `index`, `toIndex?`, `itemFingerprint`, `count`, `label?` | A list item was moved, duplicated, removed or added. |
 | `ek:git-section-op` | site → Studio | `editId`, `sectionLoc`, `route`, `op`, `toIndex?`, `count`, `sectionsKey?`, `files?`, `label?` | A section was moved, hidden or shown. |
 

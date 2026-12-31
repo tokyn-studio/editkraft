@@ -93,7 +93,8 @@ describe.each([
     // Vom Schema nur der Zod-freie Validator.
     expect(result.dynamicInputs.filter(isSchema).every((input) => /rich-html/.test(input))).toBe(true);
     // Vorher lagen ~28 KB gzip (inkl. Zod) im statischen Bundle; der Kern allein bleibt deutlich darunter.
-    expect(result.dynamicGzip).toBeLessThan(18 * 1024);
+    // 18 → 18,5 KB: Auskunft des Studios, welche Listen-Werkzeuge erlaubt sind.
+    expect(result.dynamicGzip).toBeLessThan(18.5 * 1024);
   });
 });
 

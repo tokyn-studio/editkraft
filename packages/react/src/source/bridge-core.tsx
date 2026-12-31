@@ -1843,7 +1843,9 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
           raise: raiseLayer,
         });
       }
-      structure?.setEnabled(message.enabled);
+      structure?.setEnabled(message.enabled, message.checked === true);
+    } else if (message.type === "ek:git-list-tools") {
+      structure?.allow(message.lists);
     } else if (message.type === "ek:git-revert") {
       if (!structure?.revert(message.editId)) revert(message.editId);
     } else if (message.type === "ek:git-get-scroll") {

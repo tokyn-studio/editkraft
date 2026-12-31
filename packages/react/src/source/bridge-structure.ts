@@ -1,3 +1,4 @@
+import type { EkGitListToolsMessage } from "@editkraft/schema";
 import { createGitMessage, type GitSiteMessage } from "./git-protocol";
 
 /**
@@ -42,6 +43,11 @@ const MAX_IMAGES = 12;
 const MAX_SRC = 2000;
 const MAX_LABEL = 80;
 const MAX_FILES = 20;
+/** Grenzen von `ek:git-lists`. */
+const MAX_LISTS = 30;
+const MAX_LIST_ITEMS = 200;
+/** Kommt so lange keine Antwort, darf dieselbe Liste erneut angefragt werden. */
+const ASK_AGAIN_MS = 20_000;
 const NEW_ITEM_TEXT = "New item";
 // Kinder eines Containers, die nie eine Sektion sind.
 const NON_SECTION_TAGS = new Set(["SCRIPT", "STYLE", "TEMPLATE", "LINK", "META", "NOSCRIPT"]);
@@ -74,8 +80,13 @@ export interface StructureContext {
 }
 
 export interface Structure {
-  /** Werkzeuge ein-/ausschalten (`ek:git-structure`). Standard: aus. */
-  setEnabled(enabled: boolean): void;
+  /**
+   * Werkzeuge ein-/ausschalten (`ek:git-structure`). Standard: aus. `checked`:
+   * Listen-Werkzeuge erst zeigen, wenn das Studio sie erlaubt (`allow`).
+   */
+  setEnabled(enabled: boolean, checked: boolean): void;
+  /** Antwort des Studios auf `ek:git-lists`. */
+  allow(lists: EkGitListToolsMessage["lists"]): void;
   /**
    * Nimmt die Vorschau einer Operation zurück – samt allen späteren desselben
    * Containers, deren Positionen auf ihr aufbauen. false = keine Struktur-Operation.
@@ -105,6 +116,7 @@ type Undo = {
 };
 type Step = Pick<Undo, "el" | "undo">;
 type SectionInfo = { loc: string; key: string; host: boolean };
+type ItemTool = "move" | "duplicate" | "remove" | "add";
 type ListTarget = { kind: "item"; el: HTMLElement };
 type SectionTarget = { kind: "section"; el: HTMLElement };
 
@@ -149,6 +161,14 @@ export function createStructure(ctx: StructureContext): Structure {
   // Vom Studio als nicht änderbar gemeldete Listen/Sektionen (Position im Quelltext).
   const locked = new Set<string>();
   let enabled = false;
+  // Fragt das Studio vorher, was geht? Ältere Studios nicht – dann ist alles erlaubt.
+  let checked = false;
+  // Eintrag → erlaubte Änderungen; ohne Eintrag hier (noch) keine.
+  const tools = new WeakMap<HTMLElement, ReadonlySet<ItemTool>>();
+  const asked = new Map<string, { items: HTMLElement[]; at: number }>();
+  let askCount = 0;
+  /** Zuletzt überfahrenes Element: trifft die Antwort erst dann ein, erscheinen die Werkzeuge sofort. */
+  let hoverTarget: Element | null = null;
   // Originaltexte geklonter Elemente (Klon eines lokal geänderten Texts).
   const cloneOriginals = new WeakMap<HTMLElement, string>();
   // Sektion → Position im Quelltext. Einmal aus der Build-Annotation gelesen; danach
@@ -317,6 +337,66 @@ export function createStructure(ctx: StructureContext): Structure {
 
   // --- Listen -------------------------------------------------------------------
 
+  const can = (el: HTMLElement, tool: ItemTool): boolean => !checked || (tools.get(el)?.has(tool) ?? false);
+
+  /**
+   * Dieselben Daten an anderer Stelle der Seite mit offener Änderung: diese
+   * Liste zeigt noch die alte Reihenfolge – weitere Änderungen träfen den
+   * falschen Eintrag. Bis zum Speichern keine Werkzeuge.
+   */
+  const changedElsewhere = (el: HTMLElement): boolean => {
+    const loc = el.getAttribute(LIST_ATTR);
+    let texts: Set<string> | null = null;
+    for (const record of undos.values()) {
+      if (!record.source || record.lockKey !== loc || record.container === el.parentElement) continue;
+      texts ??= new Set(listItems(el).map((node) => JSON.stringify(fingerprint(node).texts)));
+      if (texts.has(record.source.texts)) return true;
+    }
+    return false;
+  };
+
+  /** Fragt das Studio nach allen Listen, zu denen noch keine Auskunft vorliegt. */
+  const ask = () => {
+    if (!checked || !enabled || destroyed) return;
+    const now = Date.now();
+    const waiting = new Set<HTMLElement>();
+    for (const [id, entry] of asked) {
+      if (now - entry.at > ASK_AGAIN_MS) asked.delete(id);
+      else for (const el of entry.items) waiting.add(el);
+    }
+    const seen = new Set<HTMLElement>();
+    const groups: HTMLElement[][] = [];
+    for (const el of Array.from(document.querySelectorAll<HTMLElement>(`[${ITEM_ATTR}][${LIST_ATTR}]`))) {
+      if (seen.has(el) || el.hasAttribute(REMOVED_ATTR)) continue;
+      const items = listItems(el);
+      for (const entry of items) seen.add(entry);
+      // Offene Vorschau: Anzahl und Reihenfolge stimmen gerade nicht mit dem Quelltext überein.
+      if (el.parentElement && sourceChildren.has(el.parentElement)) continue;
+      if (el.closest(`[${PREVIEW_ATTR}]`) || items.length > MAX_LIST_ITEMS) continue;
+      if (items.every((entry) => tools.has(entry)) || items.some((entry) => waiting.has(entry))) continue;
+      groups.push(items);
+    }
+    // Listen in Listeneinträgen zuletzt: sie lassen sich fast nie ändern.
+    const nested = (items: HTMLElement[]) => (items[0]!.parentElement?.closest(`[${ITEM_ATTR}]`) ? 1 : 0);
+    groups.sort((a, b) => nested(a) - nested(b));
+    let lists: Extract<GitSiteMessage, { type: "ek:git-lists" }>["lists"] = [];
+    let total = 0;
+    const flush = () => {
+      if (lists.length > 0) ctx.post(createGitMessage("ek:git-lists", { lists }));
+      lists = [];
+      total = 0;
+    };
+    for (const items of groups) {
+      if (lists.length >= MAX_LISTS || total + items.length > MAX_LIST_ITEMS) flush();
+      const id = `l${++askCount}`;
+      const src = items[0]!.getAttribute(LIST_SRC_ATTR);
+      asked.set(id, { items, at: now });
+      total += items.length;
+      lists.push({ id, listLoc: items[0]!.getAttribute(LIST_ATTR)!, ...(src ? { listSrc: clip(src, 80) } : {}), items: items.map(fingerprint) });
+    }
+    flush();
+  };
+
   const findItem = (target: Element): HTMLElement | null => {
     for (let at: Element | null = target; at; at = at.parentElement) {
       if (!(at instanceof HTMLElement) || !at.hasAttribute(ITEM_ATTR) || !at.hasAttribute(LIST_ATTR)) continue;
@@ -325,6 +405,9 @@ export function createStructure(ctx: StructureContext): Structure {
       if (locked.has(at.getAttribute(LIST_ATTR) ?? "")) continue;
       // Liste IN einem Nur-Vorschau-Eintrag: es gibt sie im Quelltext noch nicht.
       if (at.parentElement?.closest(`[${PREVIEW_ATTR}]`)) continue;
+      // Hier ginge nichts (oder die Auskunft steht noch aus): gar nicht erst anbieten.
+      if (checked && !tools.get(at)?.size) continue;
+      if (changedElsewhere(at)) continue;
       return at;
     }
     return null;
@@ -383,6 +466,8 @@ export function createStructure(ctx: StructureContext): Structure {
   const clonePreview = (source: HTMLElement, fresh: boolean): HTMLElement => {
     const clone = source.cloneNode(true) as HTMLElement;
     clone.setAttribute(PREVIEW_ATTR, fresh ? "new" : "copy");
+    const own = tools.get(source);
+    if (own) tools.set(clone, own);
     clone.removeAttribute(TARGET_ATTR);
     clone.removeAttribute(FLASH_ATTR);
     const from = [source, ...Array.from(source.querySelectorAll<HTMLElement>("*"))];
@@ -654,7 +739,7 @@ export function createStructure(ctx: StructureContext): Structure {
   };
 
   const reposition = () => {
-    if (item && item.isConnected && itemBar.style.display !== "none") {
+    if (item && item.isConnected && (itemBar.style.display !== "none" || addBar.style.display !== "none")) {
       const rect = item.getBoundingClientRect();
       place(itemBar, rect.top + 4, rect.right - (itemBar.offsetWidth || 200) - 4);
       const items = listItems(item);
@@ -681,12 +766,23 @@ export function createStructure(ctx: StructureContext): Structure {
     item = el;
     const items = listItems(el);
     const index = items.indexOf(el);
-    setDisabled(itemUp, index <= 0);
-    setDisabled(itemDown, index < 0 || index >= items.length - 1);
-    setDisabled(itemRemove, items.length <= 1, items.length <= 1 ? "A list needs at least one item" : "Remove item");
-    if (itemBar.style.display === "none") ctx.raise();
-    itemBar.style.display = "flex";
-    addBar.style.display = "flex";
+    // Was das Studio ablehnen würde, fehlt ganz; gesperrt ist nur, was an DIESER Stelle nicht geht.
+    const offer = (button: HTMLButtonElement, tool: ItemTool, disabled: boolean, title?: string) => {
+      const allowed = can(el, tool);
+      setDisabled(button, disabled || !allowed, title);
+      button.style.display = allowed ? "" : "none";
+      return allowed;
+    };
+    const offered = [
+      offer(itemUp, "move", index <= 0),
+      offer(itemDown, "move", index < 0 || index >= items.length - 1),
+      offer(itemDuplicate, "duplicate", false),
+      offer(itemRemove, "remove", items.length <= 1, items.length <= 1 ? "A list needs at least one item" : "Remove item"),
+    ].includes(true);
+    const adds = offer(addButton, "add", false);
+    if (itemBar.style.display === "none" && addBar.style.display === "none") ctx.raise();
+    itemBar.style.display = offered ? "flex" : "none";
+    addBar.style.display = adds ? "flex" : "none";
     reposition();
   }
 
@@ -739,6 +835,10 @@ export function createStructure(ctx: StructureContext): Structure {
       return;
     }
     if (!(target instanceof Element) || target.closest(`[${UI_ATTR}]`)) return;
+    hoverTarget = target;
+    // Seit der letzten Anfrage nachgeladene Liste.
+    const listed = checked ? target.closest<HTMLElement>(`[${ITEM_ATTR}][${LIST_ATTR}]`) : null;
+    if (listed && !tools.has(listed)) ask();
     const nextItem = findItem(target);
     const nextSection = findSection(target);
     if (nextItem || nextSection) {
@@ -828,7 +928,7 @@ export function createStructure(ctx: StructureContext): Structure {
       const owner = findSection(target.el);
       if (owner) showSection(owner);
     } else showSection(target.el);
-    const bar = target.kind === "item" ? itemBar : sectionBar;
+    const bar = target.kind === "section" ? sectionBar : itemBar.style.display === "none" ? addBar : itemBar;
     bar.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
   };
 
@@ -883,9 +983,14 @@ export function createStructure(ctx: StructureContext): Structure {
   document.addEventListener("focusin", onFocusIn, true);
   window.addEventListener("resize", reposition);
 
+  const showLauncher = () => {
+    launcher.style.display = targets().length > 0 ? "block" : "none";
+  };
+
   const scan = () => {
     if (destroyed || !enabled) return;
-    launcher.style.display = targets().length > 0 ? "block" : "none";
+    ask();
+    showLauncher();
     for (const container of Array.from(document.querySelectorAll<HTMLElement>(`[${SECTION_LIST_ATTR}]`))) {
       if (!readContainer(container)) continue;
       for (const el of sectionSiblingsOf(container)) {
@@ -926,9 +1031,23 @@ export function createStructure(ctx: StructureContext): Structure {
   };
 
   return {
-    setEnabled(next) {
-      if (destroyed || enabled === next) return;
+    allow(lists) {
+      if (destroyed || !enabled || !checked) return;
+      for (const { id, add, items } of lists) {
+        const entry = asked.get(id);
+        asked.delete(id);
+        if (!entry || entry.items.length !== items.length) continue;
+        entry.items.forEach((el, index) => tools.set(el, new Set<ItemTool>([...items[index]!, ...(add ? (["add"] as const) : [])])));
+      }
+      showLauncher();
+      if (ctx.busy() || item || !hoverTarget?.isConnected) return;
+      const under = findItem(hoverTarget);
+      if (under) showItem(under);
+    },
+    setEnabled(next, withCheck) {
+      if (destroyed || (enabled === next && checked === withCheck)) return;
       enabled = next;
+      checked = withCheck;
       if (next) scan();
       else {
         hideBars();

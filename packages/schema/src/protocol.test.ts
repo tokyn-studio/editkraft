@@ -225,6 +225,22 @@ describe("Git-Modus-Messages", () => {
     expect(parseMessage({ ...createMessage("ek:git-structure", { enabled: true }), enabled: "yes" })).toBeNull();
   });
 
+  it("ek:git-lists und ek:git-list-tools: Formen und Grenzen", () => {
+    const items = [{ texts: ["Ada"], images: [] }];
+    const lists = createMessage("ek:git-lists", { lists: [{ id: "l1", listLoc: "a.tsx:1:2", items }] });
+    const tools = createMessage("ek:git-list-tools", { lists: [{ id: "l1", add: false, items: [["move"], []] }] });
+    for (const msg of [lists, tools, createMessage("ek:git-structure", { enabled: true, checked: true })]) expect(parseMessage(msg)).toEqual(msg);
+    const list = (over: object) => parseMessage({ ...lists, lists: [{ id: "l1", listLoc: "a.tsx:1:2", items, ...over }] });
+    expect(list({ items: [] })).toBeNull();
+    expect(list({ items: Array(201).fill(items[0]) })).toBeNull();
+    expect(list({ id: "" })).toBeNull();
+    expect(parseMessage({ ...lists, lists: [] })).toBeNull();
+    expect(parseMessage({ ...lists, lists: Array(31).fill(lists.lists[0]) })).toBeNull();
+    expect(parseMessage({ ...tools, lists: [{ id: "l1", add: true, items: [["sort"]] }] })).toBeNull();
+    // Gründe und Pfade gehören nicht in die Antwort: sie werden verworfen.
+    expect(parseMessage({ ...tools, lists: [{ ...tools.lists[0], reason: "mutated", path: "src/x.ts" }] })).toEqual(tools);
+  });
+
   it("loc darf null sein, aber nicht fehlen", () => {
     expect(parseMessage(createMessage("ek:git-text-edit", { ...edit, loc: null }))).not.toBeNull();
     const { loc: _loc, ...withoutLoc } = edit;
