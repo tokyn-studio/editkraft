@@ -9,6 +9,8 @@ concurrency: ${{ github.workflow }}-${{ github.ref }}
 permissions:
   contents: write
   pull-requests: write
+  # npm Trusted Publishing: kurzlebiges OIDC-Token statt eines ablaufenden NPM_TOKEN.
+  id-token: write
 
 jobs:
   release:
@@ -20,7 +22,6 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
 
@@ -35,7 +36,5 @@ jobs:
           title: "chore: version packages"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          # setup-node erzeugt eine .npmrc mit _authToken=${NODE_AUTH_TOKEN};
-          # ohne diese Zeile publiziert npm unauthentifiziert → 404.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # Kein NPM_TOKEN: die Aktion nutzt dann Trusted Publishing. Der Dateiname dieses
+          # Workflows ist bei npm hinterlegt – beim Umbenennen dort mitändern.
