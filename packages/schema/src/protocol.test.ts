@@ -162,6 +162,7 @@ describe("Git-Modus-Messages", () => {
       createMessage("ek:git-get-scroll", {}),
       createMessage("ek:git-scroll", { x: 0, y: 1234.5 }),
       createMessage("ek:git-set-scroll", { x: 0, y: 1234.5 }),
+      createMessage("ek:git-key", { key: "Escape" }),
     ];
     for (const msg of messages) {
       expect(msg.channel).toBe(PROTOCOL_CHANNEL);
@@ -226,5 +227,14 @@ describe("Git-Modus-Messages", () => {
     }
     // Unbekannte Felder werden entfernt.
     expect(parseMessage({ ...env, type: "ek:git-get-scroll", x: 1 })).toEqual({ ...env, type: "ek:git-get-scroll" });
+  });
+
+  it("ek:git-key: nur Escape", () => {
+    const env = { channel: PROTOCOL_CHANNEL, v: PROTOCOL_VERSION };
+    const type = "ek:git-key";
+    expect(parseMessage({ ...env, type, key: "Escape", code: "Escape" })).toEqual({ ...env, type, key: "Escape" });
+    for (const key of ["Enter", "escape", "Esc", "", 27, null, undefined]) {
+      expect(parseMessage({ ...env, type, key })).toBeNull();
+    }
   });
 });

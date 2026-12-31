@@ -36,7 +36,8 @@ export type GitSiteMessage = Extract<
       | "ek:git-text-edit"
       | "ek:git-rich-edit"
       | "ek:git-image-pick"
-      | "ek:git-scroll";
+      | "ek:git-scroll"
+      | "ek:git-key";
   }
 >;
 

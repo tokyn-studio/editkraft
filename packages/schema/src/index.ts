@@ -119,6 +119,7 @@ export {
   ekGitGetScrollMessage,
   ekGitScrollMessage,
   ekGitSetScrollMessage,
+  ekGitKeyMessage,
   createMessage,
   isAllowedOrigin,
   type EkReadyMessage,
@@ -141,6 +142,7 @@ export {
   type EkGitGetScrollMessage,
   type EkGitScrollMessage,
   type EkGitSetScrollMessage,
+  type EkGitKeyMessage,
   type EkMessage,
   type BlockSchemaDescriptor,
 } from "./protocol";

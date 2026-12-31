@@ -95,6 +95,7 @@ const fixtures: unknown[] = [
   { ...env, type: "ek:git-set-scroll", x: [1], y: 0 },
   // Gegenrichtung: die Site SENDET ek:git-scroll, sie empfängt es nicht.
   { ...env, type: "ek:git-scroll", x: 1, y: 2 },
+  { ...env, type: "ek:git-key", key: "Escape" },
 ];
 
 /** Zod-Ergebnis, eingeschränkt auf die Nachrichten, die die Bridge empfängt. */
@@ -124,6 +125,7 @@ describe("Git-Protokoll: handgeschriebene Guards ≙ Zod-Schemas", () => {
         "ek:git-rich-edit",
         "ek:git-image-pick",
         "ek:git-scroll",
+        "ek:git-key",
       ].sort(),
     );
   });
@@ -141,6 +143,7 @@ describe("Git-Protokoll: handgeschriebene Guards ≙ Zod-Schemas", () => {
     for (const message of [
       createMessage("ek:git-ready", { pathname: "/", annotated: 1 }),
       createMessage("ek:git-navigated", { pathname: "/x" }),
+      createMessage("ek:git-key", { key: "Escape" }),
       createMessage("ek:select", { blockId: "b1" } as never),
     ]) {
       expect(parseGitStudioMessage(message)).toBeNull();
@@ -189,6 +192,7 @@ describe("Git-Protokoll: handgeschriebene Guards ≙ Zod-Schemas", () => {
         },
       ],
       ["ek:git-scroll", { x: 0, y: 1234.5 }],
+      ["ek:git-key", { key: "Escape" }],
       ["ek:git-image-pick", { editId: "e3", loc: null, pathname: "/", src: "/a.png", alt: "" }],
     ] as const;
     for (const [type, payload] of cases) {

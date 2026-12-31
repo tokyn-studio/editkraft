@@ -120,7 +120,7 @@ export type EkGlobalUpdateMessage = z.infer<typeof ekGlobalUpdateMessage>;
 // das Studio committet sie auf einen Draft-Branch.
 //
 //   site → studio: ek:git-ready, ek:git-navigated, ek:git-text-edit, ek:git-rich-edit,
-//                  ek:git-image-pick, ek:git-scroll
+//                  ek:git-image-pick, ek:git-scroll, ek:git-key
 //   studio → site: ek:git-hello (Handshake), ek:git-image-set, ek:git-revert,
 //                  ek:git-mark-unresolvable, ek:git-get-scroll, ek:git-set-scroll
 
@@ -148,8 +148,10 @@ export const ekGitNavigatedMessage = z.object({
 });
 export type EkGitNavigatedMessage = z.infer<typeof ekGitNavigatedMessage>;
 
-/** Site → Studio: Text wurde inline geändert. `oldText`/`newText` sind der
- *  gerenderte Text (innerText-artig, Whitespace normalisiert).
+/** Site → Studio: Text wurde inline geändert. `oldText`/`newText` sind der Text
+ *  des Elements, beide auf demselben Weg aus der DOM-Struktur abgeleitet
+ *  (Textknoten + `<br>`, nie `innerText`), Whitespace zu einzelnen Leerzeichen
+ *  zusammengezogen – sie enthalten nie Zeilenumbrüche.
  *
  *  Optionale Hilfen, um mehrdeutige Treffer im Quelltext aufzulösen. Beide
  *  beschreiben die ORIGINAL-Seite: für lokal bereits geänderte (noch nicht
@@ -306,6 +308,16 @@ export const ekGitSetScrollMessage = z.object({
 });
 export type EkGitSetScrollMessage = z.infer<typeof ekGitSetScrollMessage>;
 
+/** Site → Studio: Taste, die das Studio auch dann erreichen soll, wenn der Fokus
+ *  im iframe liegt. Derzeit nur `Escape`, gedrückt in der Seite, während KEIN
+ *  Edit läuft (im Edit bricht Escape den Edit ab und wird nicht gemeldet). */
+export const ekGitKeyMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-key"),
+  key: z.literal("Escape"),
+});
+export type EkGitKeyMessage = z.infer<typeof ekGitKeyMessage>;
+
 export const ekMessage = z.discriminatedUnion("type", [
   ekReadyMessage,
   ekSelectMessage,
@@ -327,6 +339,7 @@ export const ekMessage = z.discriminatedUnion("type", [
   ekGitGetScrollMessage,
   ekGitScrollMessage,
   ekGitSetScrollMessage,
+  ekGitKeyMessage,
 ]);
 
 export type EkReadyMessage = z.infer<typeof ekReadyMessage>;
