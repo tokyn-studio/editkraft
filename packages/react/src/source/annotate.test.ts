@@ -178,4 +178,75 @@ describe("annotateSource", () => {
     expect(out.split("\n").length).toBe(code.split("\n").length);
     expect(annotateSource(out, FILE)).toBe(out); // idempotent
   });
+
+  it("annotiert keine Elemente fremder Renderer (react-three-fiber): nur bekannte HTML-Tags", () => {
+    // R3F löst `data-ek-loc` als Eigenschaftspfad auf dem three.js-Objekt auf → Absturz.
+    for (const code of [
+      "const x = <mesh position={[0, 0, 0]}>{children}</mesh>;",
+      'const x = <group>{a}<meshStandardMaterial color="red" /></group>;',
+      "const x = <primitive object={o}>{c}</primitive>;",
+      "const x = <ambientLight>{x}</ambientLight>;",
+      "const x = <unknowntag>text</unknowntag>;",
+      "const x = <points><bufferGeometry>{attrs}</bufferGeometry></points>;",
+    ]) {
+      expect(annotateSource(code, "a.tsx"), code).toBe(code);
+    }
+    // HTML innerhalb einer R3F-Szene (drei: <Html>) bleibt normales HTML.
+    expect(annotateSource("const x = <mesh><Html><p>Label</p></Html></mesh>;", "a.tsx")).toBe(
+      'const x = <mesh><Html><p data-ek-loc="a.tsx:1:22">Label</p></Html></mesh>;',
+    );
+  });
+
+  it("lässt SVG/MathML samt Teilbaum unberührt – auch gleichnamige Tags wie <a>, <title>, <text>", () => {
+    for (const code of [
+      "const x = <svg><title>t</title><text>hi</text></svg>;",
+      'const x = <svg><a href="/x"><text>{label}</text></a><desc>d</desc></svg>;',
+      "const x = <svg><g><tspan>{n}</tspan></g></svg>;",
+      "const x = <math><mi>x</mi></math>;",
+      // ohne <svg>-Vorfahren in dieser Datei: unbekannte Tags bleiben trotzdem unberührt
+      "const x = <g><text>hi</text><tspan>{n}</tspan><circle>{c}</circle></g>;",
+    ]) {
+      expect(annotateSource(code, "a.tsx"), code).toBe(code);
+    }
+    // Davor und danach wird weiter annotiert.
+    expect(annotateSource("const x = <div><p>a</p><svg><text>b</text></svg><p>c</p></div>;", "a.tsx")).toBe(
+      'const x = <div><p data-ek-loc="a.tsx:1:15">a</p><svg><text>b</text></svg><p data-ek-loc="a.tsx:1:48">c</p></div>;',
+    );
+  });
+
+  it("annotiert Custom Elements (Name mit Bindestrich), Link und Image weiterhin", () => {
+    expect(annotateSource("const x = <my-el>{x}</my-el>;", "a.tsx")).toBe(
+      'const x = <my-el data-ek-loc="a.tsx:1:10">{x}</my-el>;',
+    );
+    expect(annotateSource('const x = <Link href="/">Home</Link>;', "a.tsx")).toContain("<Link data-ek-loc=");
+    expect(annotateSource('const x = <Image src={a} alt="" />;', "a.tsx")).toContain("<Image data-ek-loc=");
+    expect(annotateSource('const x = <img src="/a.png" alt="" />;', "a.tsx")).toContain("<img data-ek-loc=");
+  });
+
+  it("annotiert Formularfelder und Tabellen-Gerüst nicht, Zellen und Überschriften schon", () => {
+    for (const code of [
+      "const x = <option>{x}</option>;",
+      "const x = <textarea>{v}</textarea>;",
+      "const x = <select>{opts}</select>;",
+      "const x = <tbody>{rows}</tbody>;",
+      "const x = <title>{t}</title>;",
+    ]) {
+      expect(annotateSource(code, "a.tsx"), code).toBe(code);
+    }
+    for (const tag of ["td", "th", "h1", "h6", "li", "button", "label", "figcaption", "blockquote", "summary"]) {
+      expect(annotateSource(`const x = <${tag}>text</${tag}>;`, "a.tsx"), tag).toContain(`<${tag} data-ek-loc=`);
+    }
+  });
+
+  it("skaliert linear: 20.000 Elemente in einer Datei", () => {
+    const big = `export default function P(){return <div>${"<p className='x'>hello {name}</p>".repeat(20000)}</div>}`;
+    const started = performance.now();
+    const out = annotateSource(big, "a.tsx");
+    const elapsed = performance.now() - started;
+    expect(out.split("data-ek-loc=").length - 1).toBe(20000);
+    // Stichprobe: Rest des Quelltexts unverändert.
+    expect(out.replace(/ data-ek-(loc|mixed)="[^"]*"/g, "")).toBe(big);
+    // Vorher (Spleißen pro Einfügung) > 2 s; großzügige Grenze gegen CI-Schwankungen.
+    expect(elapsed).toBeLessThan(1500);
+  });
 });
