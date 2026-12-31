@@ -677,6 +677,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   let toolbar: RichToolbar | null = null;
   let hovered: HTMLElement | null = null;
   let styleEl: HTMLStyleElement | null = null;
+  let scrollFrame: number | null = null;
   let pill: HTMLButtonElement | null = null;
   let pillTarget: Hit | null = null;
   let pillTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1426,6 +1427,45 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     return record.el;
   };
 
+  // --- Scroll-Position (Erhalt über Preview-Reloads) ----------------------------
+
+  const applyScroll = (x: number, y: number) => {
+    const root = document.scrollingElement ?? document.documentElement;
+    // Auf die Dokumentgröße begrenzen – jedes Mal neu: das Layout kann noch wachsen.
+    const left = Math.min(Math.max(0, x), Math.max(0, root.scrollWidth - root.clientWidth));
+    const top = Math.min(Math.max(0, y), Math.max(0, root.scrollHeight - root.clientHeight));
+    try {
+      // "instant" übersteuert `scroll-behavior: smooth` der Seite.
+      window.scrollTo({ left, top, behavior: "instant" });
+    } catch {
+      try {
+        window.scrollTo(left, top);
+      } catch {
+        // ohne scrollTo bleibt die Position
+      }
+    }
+  };
+
+  const cancelScroll = () => {
+    if (scrollFrame !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(scrollFrame);
+    scrollFrame = null;
+  };
+
+  /** Sofort setzen und in den nächsten zwei Frames wiederholen: direkt nach einem
+   *  Reload ist das Dokument oft noch nicht in voller Höhe gelayoutet. */
+  const setScroll = (x: number, y: number) => {
+    cancelScroll();
+    applyScroll(x, y);
+    if (typeof requestAnimationFrame !== "function") return;
+    let remaining = 2;
+    const again = () => {
+      scrollFrame = null;
+      applyScroll(x, y);
+      if (--remaining > 0) scrollFrame = requestAnimationFrame(again);
+    };
+    scrollFrame = requestAnimationFrame(again);
+  };
+
   const onMessage = (event: MessageEvent) => {
     if (event.source !== parent) return;
     if (!origins.includes(event.origin)) return;
@@ -1447,6 +1487,11 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       record.el.setAttribute("src", message.src);
     } else if (message.type === "ek:git-revert") {
       revert(message.editId);
+    } else if (message.type === "ek:git-get-scroll") {
+      const finite = (value: number) => (Number.isFinite(value) ? value : 0);
+      post(createGitMessage("ek:git-scroll", { x: finite(window.scrollX), y: finite(window.scrollY) }));
+    } else if (message.type === "ek:git-set-scroll") {
+      setScroll(message.x, message.y);
     } else if (message.type === "ek:git-mark-unresolvable") {
       // Reihenfolge egal: jeder Edit wird auf den Stand VOR sich zurückgesetzt und
       // das Element erst markiert, wenn es wieder seinen Originalinhalt zeigt.
@@ -1513,6 +1558,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       document.removeEventListener("mouseover", onMouseOver, true);
       window.removeEventListener("scroll", onScroll, true);
       if (pillTimer) clearTimeout(pillTimer);
+      cancelScroll();
       try {
         stopWatching?.();
       } catch {
