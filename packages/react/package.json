@@ -1,6 +1,6 @@
 {
   "name": "@editkraft/react",
-  "version": "0.14.2",
+  "version": "0.15.0",
   "description": "Client editing for React sites that live in Git (Next.js, early: Vite + React): build-time source annotation and a preview bridge for the editkraft Studio (git mode), plus the classic block renderer.",
   "keywords": [
     "editkraft",

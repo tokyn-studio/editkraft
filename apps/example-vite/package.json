@@ -1,6 +1,6 @@
 {
   "name": "example-vite",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Vite + React + react-router fixture for editkraft git mode (not published).",
   "type": "module",
