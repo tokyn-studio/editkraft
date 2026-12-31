@@ -3,8 +3,9 @@
 Material for the pull request the editkraft Studio opens when a repository is
 connected in git mode.
 
-- [`PR_BODY.md`](PR_BODY.md) — the pull-request description, with
-  `{{PLACEHOLDERS}}` listed in the comment at its top.
+- [`PR_BODY.md`](PR_BODY.md) — the pull-request description for a Next.js
+  site, with `{{PLACEHOLDERS}}` listed in the comment at its top.
+- [`PR_BODY.vite.md`](PR_BODY.vite.md) — the same for a Vite + React site.
 - The file edits are computed by `planSetupEdits` from
   `@editkraft/react/source/setup`
   ([source](../../packages/react/src/source/setup.ts),
@@ -30,7 +31,8 @@ Same flow with `planViteSetupEdits` from the same entry point
 [tests](../../packages/react/src/source/setup-vite.test.ts),
 [reference](../GIT-MODE.md#vite-planvitesetupedits)): read the Vite config
 (`vite.config.ts|mts|js|mjs`) and one entry file (`src/main.tsx`, falling back
-to `src/App.tsx`), commit `plan.viteConfig` and `plan.entry`. `PR_BODY.md` is
-worded for Next.js; for a Vite site replace the two file rows with "adds
-`editkraftSource()` to `plugins`" and "renders `<EditkraftSourceBridge … />`
-next to the root component".
+to `src/App.tsx`), commit `plan.viteConfig` and `plan.entry`. Use
+[`PR_BODY.vite.md`](PR_BODY.vite.md) as the description: its placeholders are
+`{{VITE_CONFIG_PATH}}` and `{{ENTRY_PATH}}` instead of `{{NEXT_CONFIG_PATH}}`
+and `{{LAYOUT_PATH}}`; `{{MANUAL_STEPS}}` takes the `instructions` of
+`plan.viteConfig` / `plan.entry` when their status is `"manual"`.

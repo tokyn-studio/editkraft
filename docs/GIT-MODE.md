@@ -307,7 +307,9 @@ Lifecycle:
    the protocol schema.
 3. On `ek:git-hello` → activates: injects its hover/outline styles and a small
    label ("Edit text" / "Change image") that sits above the element (below it
-   when the element is at the top edge of the viewport), answers `ek:git-ready`, and remembers
+   when the element is at the top edge of the viewport; see
+   [Overlays and cookie banners](#overlays-and-cookie-banners) for how it stays
+   on top), answers `ek:git-ready`, and remembers
    the Studio origin in `sessionStorage` (`editkraft:git-studio-origin`). After
    a full reload inside the iframe the bridge re-activates from there right
    away (editing works immediately) but stays silent: `ek:git-ready` is only
@@ -322,11 +324,28 @@ Lifecycle:
 Editing behaviour:
 
 - **Text** is editable when the annotated element contains only text and
-  `<br>` in the DOM. In `<p>Plain <strong>bold</strong> part</p>` the
+  `<br>` in the DOM, ignoring decorative children (next item). In
+  `<p>Plain <strong>bold</strong> part</p>` the
   `<strong>` is editable, the `<p>` is not (that is formatted text). Editing
   uses `contenteditable="plaintext-only"`; the whole text is selected on start,
   <kbd>Enter</kbd> or blur commits, <kbd>Esc</kbd> cancels, paste is reduced to
   plain text.
+- **Text next to an icon.** Decorative children do not make an element
+  "complex": `<svg>`, `<img>`, anything with `aria-hidden="true"`, and empty
+  `<i>` / `<span>` elements (icon fonts, CSS icons). They may stand before
+  and/or after the text, not in the middle of it.
+  - `<a><svg/>+49 123</a>` — the link is the editable element. While editing,
+    only its text is wrapped in a temporary
+    `<span data-ek-git-wrap contenteditable>`; the link itself never becomes
+    `contenteditable`, so the icon cannot be deleted. Commit, cancel and
+    `ek:git-revert` remove the wrapper and leave the original shape (icon +
+    text node).
+  - `<a><svg/><span>+49 123</span></a>` — the annotated `<span>` is the
+    editable element. The hover label attaches to it even when the pointer is
+    on the icon or on the link's padding, as long as that `<span>` is the
+    link's or button's only non-decorative content.
+  - `oldText` / `newText`, `occurrence` and `context` never include decorative
+    children — not an `<svg><title>`, not an `aria-hidden` arrow.
 - **Images**: clicking an `<img>` reports it; the Studio opens its picker and
   answers with the new `src`, which is swapped locally until the next build.
   For `next/image` the original URL is reported, not the `/_next/image` one.
@@ -346,6 +365,45 @@ Editing behaviour:
   the editor. The mark lasts until the page is reloaded and also covers
   elements with the same `data-ek-loc` and the same content, so it survives a
   client-side route change and back.
+
+### Overlays and cookie banners
+
+The bridge's own controls (hover label, formatting toolbar) live in one
+container that is 0×0 pixels with `pointer-events: none`, appended to
+`<html>`. Only the controls themselves react to the pointer, so the container
+never intercepts a click on the site.
+
+- Where the [Popover API](https://developer.mozilla.org/docs/Web/API/Popover_API)
+  exists, the container is a `popover="manual"` element in the browser's **top
+  layer**: above every `z-index`, including a cookie banner at
+  `z-index: 2147483647`. Each time the label or the toolbar appears, the
+  container is moved to the top of the top layer again, so a popover the site
+  opened later does not cover it. A manual popover does not close the site's
+  own popovers and is not closed by <kbd>Esc</kbd> or outside clicks.
+- Without the Popover API the container uses the highest `z-index` in its own
+  stacking context. An overlay of the site with the same `z-index` that comes
+  later in the document can then still cover the label.
+- The outline is drawn on the site's element itself and can be covered like
+  that element.
+- Dialogs and consent banners are not special: annotated text inside
+  `[role="dialog"]`, `[aria-modal="true"]` or a cookie banner is editable like
+  any other, and counts in `annotated`. The number in `ek:git-ready` is taken
+  once, at the handshake — it differs before and after a banner is dismissed
+  because the banner's own texts are annotated elements.
+- Limit: while the site shows a **modal** `<dialog>` (`showModal()`),
+  the browser makes everything outside that dialog inert, including the
+  bridge's label. Text inside the dialog is then edited with
+  <kbd>Alt</kbd>-click.
+
+### Scroll position
+
+The Studio reloads the preview after a commit. To keep the editor's place it
+asks for the scroll position before (`ek:git-get-scroll` → `ek:git-scroll`)
+and sets it after the reload (`ek:git-set-scroll`). The bridge clamps the
+values to the document size, scrolls without animation (also when the site
+sets `scroll-behavior: smooth`) and repeats the call on the next two animation
+frames, because the document is often not laid out at full height yet. Both
+messages are ignored before the handshake.
 
 ### Formatted text
 
@@ -399,16 +457,20 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-ready` | site → Studio | `pathname`, `annotated` | Bridge active; `annotated` = number of `[data-ek-loc]` elements. Sent exactly once per page load as the answer to the first hello; again only after the pathname changed. |
 | `ek:git-navigated` | site → Studio | `pathname` | Client-side route change inside the iframe. |
 | `ek:git-text-edit` | site → Studio | `editId`, `loc`, `pathname`, `oldText`, `newText`, `tag`, `occurrence?`, `context?` | A text was changed inline. |
-| `ek:git-rich-edit` | site → Studio | `editId`, `loc`, `pathname`, `oldHtml`, `newHtml`, `oldText`, `newText`, `tag`, `occurrence?`, `context?` | A formatted block was changed. |
+| `ek:git-rich-edit` | site → Studio | `editId`, `loc`, `pathname`, `oldHtml`, `newHtml`, `oldText`, `newText`, `tag`, `occurrence?`, `context?`, `formattingChanged?` | A formatted block was changed. |
 | `ek:git-image-pick` | site → Studio | `editId`, `loc`, `pathname`, `src`, `alt` | An image was clicked; the Studio opens its picker. |
 | `ek:git-image-set` | Studio → site | `editId`, `src` | Swap the displayed image locally. |
 | `ek:git-revert` | Studio → site | `editId` | Undo that edit locally (old text / old formatted text / old image). |
 | `ek:git-mark-unresolvable` | Studio → site | `editIds`, `reason` | These edits have no literal in the source. Undo them locally and show a "managed elsewhere" notice on their elements for the rest of the session. |
+| `ek:git-get-scroll` | Studio → site | — | Ask for the scroll position. Answered with `ek:git-scroll`. |
+| `ek:git-scroll` | site → Studio | `x`, `y` | `window.scrollX` / `window.scrollY` in CSS pixels. |
+| `ek:git-set-scroll` | Studio → site | `x`, `y` | Scroll there: clamped to the document size, no animation, repeated on the next two animation frames. |
 
 Field notes:
 
 - `loc` is the `data-ek-loc` value, or `null` when the element has none.
-- `oldText` / `newText` are the rendered text with whitespace collapsed.
+- `oldText` / `newText` are the rendered text with whitespace collapsed,
+  without decorative children (icons, `aria-hidden` content).
 - `occurrence: { index, total }` — zero-based position of the element among
   all annotated simple-text elements on the page with the same original text.
 - `context: { before, after }` — original text (max. 80 characters) of the
@@ -430,6 +492,21 @@ Field notes:
   the same original `innerHTML`.
 - `context: { before, after }` is the original text of the previous and next
   annotated simple-text element around the block.
+- `formattingChanged` (boolean, optional — bridges before this field do not
+  send it) compares the canonical new HTML with the canonical HTML before the
+  edit. `false`: only the wording differs — the same tags in the same order,
+  the same `href`s, text in the same places. `true`: a tag was added, removed
+  or changed, a link target changed, or text moved relative to the tags (for
+  example out of a `<strong>`). Use it to tell wording-only edits from
+  formatting edits without diffing the markup — for instance when the site
+  stores a plain string and wraps it in `<p>` itself before
+  `dangerouslySetInnerHTML`: with `formattingChanged: false` the new plain
+  text can be written back, with `true` the source cannot hold the result.
+
+`ek:git-scroll` / `ek:git-set-scroll`:
+
+- `x`, `y` are finite numbers (no `NaN`, no `Infinity`); anything else is
+  dropped. Negative or too large values are clamped by the bridge.
 
 `ek:git-mark-unresolvable`:
 
@@ -542,8 +619,8 @@ is rendered in the *root* layout, so it is present on every route.
 
 **A text is not editable.**
 Check, in this order: is it rendered by a host element (not passed as a prop to
-a component)? Does the element contain other elements (then edit the inner
-ones)? Is it marked `data-ek-mixed` (assembled)? Is it `data-ek-rich`
+a component)? Does the element contain other elements besides icons (then edit
+the inner ones)? Is an icon placed in the middle of the text? Is it marked `data-ek-mixed` (assembled)? Is it `data-ek-rich`
 (formatted) with markup outside the [allowlist](#formatted-text)?
 Does it come from a CMS/API at runtime? Then it has no literal in the
 repository; after the first attempt it is labelled "This text is managed

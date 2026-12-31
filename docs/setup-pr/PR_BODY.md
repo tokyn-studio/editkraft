@@ -1,6 +1,7 @@
 <!--
-Template for the setup pull request the editkraft Studio opens on a site's
-repository. Placeholders in {{double braces}} are filled in by the Studio:
+Template for the setup pull request the editkraft Studio opens on the
+repository of a Next.js site. The Vite + React variant is PR_BODY.vite.md.
+Placeholders in {{double braces}} are filled in by the Studio:
   {{STUDIO_ORIGIN}}      e.g. https://studio.editkraft.com
   {{NEXT_CONFIG_PATH}}   e.g. next.config.ts
   {{LAYOUT_PATH}}        e.g. app/layout.tsx
