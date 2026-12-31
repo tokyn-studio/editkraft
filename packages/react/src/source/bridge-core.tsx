@@ -32,6 +32,9 @@ const REGISTRY_KEY = "__editkraftGitBridge";
 const HOVER_ATTR = "data-ek-git-hover";
 const EDITING_ATTR = "data-ek-git-editing";
 const UI_ATTR = "data-ek-git-ui";
+// Temporärer `<span>` um den Text eines Elements mit dekorativen Kindern (Icon +
+// Text): nur er wird contenteditable, das Icon bleibt unantastbar.
+const WRAP_ATTR = "data-ek-git-wrap";
 const SESSION_KEY = GIT_SESSION_KEY;
 // Vom Studio als "nicht im Quelltext auffindbar" gemeldet (ek:git-mark-unresolvable);
 // der Wert ist der gemeldete Grund.
@@ -56,6 +59,10 @@ type Hit = {
 };
 
 type SavedNode = { node: ChildNode; data: string | null };
+
+/** Laufender Text-Edit. `host` ist das contenteditable-Element: `el` selbst oder
+ *  – bei dekorativen Kindern – der temporäre Wrapper um dessen Text. */
+type TextEditing = { el: HTMLElement; host: HTMLElement; nodes: SavedNode[]; oldText: string };
 
 type EditRecord =
   | { kind: "text"; el: HTMLElement; nodes: SavedNode[]; original: string }
@@ -110,17 +117,40 @@ function breaksText(el: Element): boolean {
   return !(display.startsWith("inline") || display === "contents" || display === "ruby");
 }
 
+/** Trägt das Element Inhalt, der nicht zum sichtbaren/gesprochenen Text gehört?
+ *  `<svg>` (inkl. `<title>`/`<text>` darin) und alles mit `aria-hidden="true"`. */
+function hidesText(el: Element): boolean {
+  return el.localName === "svg" || el.getAttribute("aria-hidden") === "true";
+}
+
+/** Dekoratives Kind neben dem Text (Icon): `<svg>`, `<img>`, `aria-hidden="true"`
+ *  sowie leere `<i>`/`<span>` (Icon-Fonts, CSS-Icons). Solche Kinder machen ein
+ *  Element nicht "kompliziert" – editiert wird nur der Text daneben. */
+function isDecorative(el: Element): boolean {
+  const tag = el.localName;
+  if (tag === "img" || hidesText(el)) return true;
+  return (tag === "i" || tag === "span") && (el.textContent ?? "").trim() === "";
+}
+
+/** Gehört der Kindknoten zum Text des Elements (sichtbarer Text oder `<br>`)? */
+function isTextContent(node: Node): boolean {
+  if (node.nodeType === Node.TEXT_NODE) return (node as Text).data.trim() !== "";
+  return node.nodeType === Node.ELEMENT_NODE && (node as Element).tagName === "BR";
+}
+
 /** Gerenderter Text eines Elements: `<br>` und Block-Grenzen zählen als Leerraum,
  *  Whitespace wird zu einzelnen Leerzeichen zusammengezogen (innerText gibt es in
  *  jsdom nicht, und der Vergleich im Studio läuft ohnehin whitespace-normalisiert).
  *  Inline-Elemente (auch `inline-block`) fügen KEINEN Leerraum ein: sonst würde aus
- *  pro Buchstabe verpackten `<span>`s "H a l l o". */
+ *  pro Buchstabe verpackten `<span>`s "H a l l o". Icons (`<svg>`, `aria-hidden`)
+ *  tragen nichts bei – ihr Inhalt steht nicht als Text im Quelltext. */
 function renderedText(el: Node): string {
   let out = "";
   const visit = (node: Node) => {
     if (node.nodeType === Node.TEXT_NODE) out += (node as Text).data;
     else if (node.nodeType === Node.ELEMENT_NODE) {
       if ((node as Element).tagName === "BR") out += " ";
+      else if (hidesText(node as Element)) return;
       else {
         const sep = breaksText(node as Element) ? " " : "";
         out += sep;
@@ -133,18 +163,88 @@ function renderedText(el: Node): string {
   return out.replace(/\s+/g, " ").trim();
 }
 
-/** "Simple text": nur Textknoten und `<br>`, mit sichtbarem Text. */
+/** "Simple text": abgesehen von dekorativen Kindern nur Textknoten und `<br>`, mit
+ *  sichtbarem Text. Dekorative Kinder dürfen nur VOR und/oder NACH dem Text stehen
+ *  (`<a><svg/>Text</a>`, `<a>Weiter <span aria-hidden="true">→</span></a>`): der
+ *  Text muss ein zusammenhängender Lauf sein, damit er als Ganzes editierbar ist. */
 function isSimpleText(el: HTMLElement): boolean {
   if (NON_TEXT_TAGS.has(el.tagName)) return false;
   let hasText = false;
+  // 0 = vor dem Text, 1 = im Text, 2 = dekoratives Kind nach dem Text gesehen
+  let phase = 0;
   for (const child of Array.from(el.childNodes)) {
-    if (child.nodeType === Node.TEXT_NODE) {
-      if ((child as Text).data.trim() !== "") hasText = true;
+    if (isTextContent(child)) {
+      if (phase === 2) return false;
+      phase = 1;
+      if (child.nodeType === Node.TEXT_NODE) hasText = true;
     } else if (child.nodeType === Node.ELEMENT_NODE) {
-      if ((child as Element).tagName !== "BR") return false;
+      if (!isDecorative(child as Element)) return false;
+      if (phase === 1) phase = 2;
     }
   }
   return hasText;
+}
+
+/**
+ * Hat `el` dekorative Kinder, wird sein Text in einen temporären `<span>`
+ * verschoben (dieselben Knoten, kein Klon) und dieser zurückgegeben; sonst `null`
+ * (dann wird `el` selbst editiert). `restore`/`unwrapText` stellen die ursprüngliche
+ * DOM-Form wieder her.
+ */
+function wrapText(el: HTMLElement): HTMLElement | null {
+  const kids = Array.from(el.childNodes);
+  const decorated = kids.some(
+    (kid) => kid.nodeType === Node.ELEMENT_NODE && (kid as Element).tagName !== "BR" && isDecorative(kid as Element),
+  );
+  if (!decorated) return null;
+  let first = -1;
+  let last = -1;
+  kids.forEach((kid, index) => {
+    if (!isTextContent(kid)) return;
+    if (first < 0) first = index;
+    last = index;
+  });
+  if (first < 0) return null;
+  const wrap = document.createElement("span");
+  wrap.setAttribute(WRAP_ATTR, "");
+  el.insertBefore(wrap, kids[first]!);
+  wrap.append(...kids.slice(first, last + 1));
+  return wrap;
+}
+
+/** Löst den temporären Wrapper wieder auf: sein Inhalt rückt an seine Stelle. */
+function unwrapText(el: HTMLElement, wrap: HTMLElement): void {
+  if (wrap.parentNode === el) wrap.replaceWith(...Array.from(wrap.childNodes));
+  else wrap.remove();
+}
+
+/**
+ * Link/Button, dessen einziger Inhalt – neben dekorativen Kindern – EIN annotiertes
+ * Textelement ist (`<a><svg/><span data-ek-loc>Text</span></a>`): liefert dieses
+ * Element. So erscheint die Pill auch, wenn der Zeiger auf dem Icon oder dem
+ * Innenabstand des Links steht. Nicht annotierte Hüllen dazwischen werden
+ * durchschritten (begrenzte Tiefe).
+ */
+function soleLabel(container: Element | null): HTMLElement | null {
+  let at: Element | null = container;
+  for (let depth = 0; at && depth < 4; depth++) {
+    let only: Element | null = null;
+    for (const child of Array.from(at.childNodes)) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        if ((child as Text).data.trim() !== "") return null;
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        const el = child as Element;
+        if (el.tagName === "BR" || isDecorative(el)) continue;
+        if (only) return null;
+        only = el;
+      }
+    }
+    if (!(only instanceof HTMLElement)) return null;
+    if (only.hasAttribute(RICH_ATTR) || only.hasAttribute(UI_ATTR)) return null;
+    if (only.hasAttribute(LOC_ATTR) && isSimpleText(only)) return only;
+    at = only;
+  }
+  return null;
 }
 
 type Disambiguation = {
@@ -567,7 +667,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   const edits = new Map<string, EditRecord>();
   // Normalisierter Originaltext jedes lokal geänderten Elements (vor dem ersten Edit).
   const originals = new Map<HTMLElement, string>();
-  let editing: ({ el: HTMLElement; nodes: SavedNode[]; oldText: string } & Disambiguation) | null = null;
+  let editing: (TextEditing & Disambiguation) | null = null;
   // Formatierter Text: laufende Sitzung, Original-Markup (erster Edit) und das
   // zuletzt gemeldete Markup je Element, plus Cache der Konformitätsprüfung.
   let rich: RichEditing | null = null;
@@ -622,6 +722,12 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
 
   // --- Treffer-Ermittlung ---------------------------------------------------
 
+  const textHit = (el: HTMLElement, via: Element): Hit => {
+    if (isUnresolvable(el)) return { el, kind: "unresolvable", via };
+    // Zusammengesetzter Text: im Quelltext nicht eindeutig auffindbar.
+    return { el, kind: el.hasAttribute(MIXED_ATTR) ? "mixed" : "text", via };
+  };
+
   const classify = (target: EventTarget | null): Hit | null => {
     if (!(target instanceof Element)) return null;
     if (target.closest(`[${UI_ATTR}]`)) return null;
@@ -631,18 +737,20 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       if (!target.getAttribute("src")) return null;
       return { el: target, kind: isUnresolvable(target) ? "unresolvable" : "image", via: target };
     }
-    if (!(el instanceof HTMLElement)) return null;
-    if (el.hasAttribute(RICH_ATTR)) {
-      if (isUnresolvable(el)) return { el, kind: "unresolvable", via: target };
-      // Editierbar nur, wenn der Inhalt vollständig aus Allowlist-Markup besteht.
-      let ok = richOk.get(el);
-      if (ok === undefined) richOk.set(el, (ok = richConforms(el)));
-      return { el, kind: ok ? "rich" : "rich-locked", via: target };
+    if (el instanceof HTMLElement) {
+      if (el.hasAttribute(RICH_ATTR)) {
+        if (isUnresolvable(el)) return { el, kind: "unresolvable", via: target };
+        // Editierbar nur, wenn der Inhalt vollständig aus Allowlist-Markup besteht.
+        let ok = richOk.get(el);
+        if (ok === undefined) richOk.set(el, (ok = richConforms(el)));
+        return { el, kind: ok ? "rich" : "rich-locked", via: target };
+      }
+      if (isSimpleText(el)) return textHit(el, target);
     }
-    if (!isSimpleText(el)) return null;
-    if (isUnresolvable(el)) return { el, kind: "unresolvable", via: target };
-    // Zusammengesetzter Text: im Quelltext nicht eindeutig auffindbar.
-    return { el, kind: el.hasAttribute(MIXED_ATTR) ? "mixed" : "text", via: target };
+    // Zeiger auf Icon/Innenabstand eines Links, dessen Text in einem annotierten
+    // Kind steht: dieses Kind ist das Ziel (die Pill hängt an ihm).
+    const label = soleLabel(target.closest(INTERACTIVE));
+    return label ? textHit(label, target) : null;
   };
 
   // Formatierter Text: auch ein Link IM Text zählt (er soll weiter navigieren).
@@ -732,12 +840,18 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     const current = editing;
     if (!current) return;
     editing = null; // zuerst: blur() unten feuert sonst rekursiv
-    const { el, nodes, oldText, occurrence, context } = current;
-    el.removeEventListener("keydown", onEditKeyDown);
-    el.removeEventListener("blur", onEditBlur);
-    el.removeEventListener("paste", onEditPaste);
-    el.removeAttribute("contenteditable");
-    el.removeAttribute(EDITING_ATTR);
+    const { el, host, nodes, oldText, occurrence, context } = current;
+    host.removeEventListener("keydown", onEditKeyDown);
+    host.removeEventListener("blur", onEditBlur);
+    host.removeEventListener("paste", onEditPaste);
+    host.removeAttribute("contenteditable");
+    host.removeAttribute(EDITING_ATTR);
+    if (host !== el) {
+      // Wrapper auflösen: das Element hat wieder seine ursprüngliche Form
+      // (dekorative Kinder + Text), nur der Text ist ggf. neu.
+      if (document.activeElement === host) host.blur();
+      unwrapText(el, host);
+    }
     const newText = renderedText(el);
     if (!commit || newText === oldText) {
       restore(el, nodes);
@@ -800,20 +914,20 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     const oldText = renderedText(el);
     // Position/Nachbarn jetzt bestimmen – nach dem Tippen stimmt der Text nicht mehr.
     // Wurde das Element schon einmal geändert, zählt für die Position sein Original.
-    editing = {
-      el,
-      nodes: snapshot(el),
-      oldText,
-      ...disambiguate(el, originals.get(el) ?? oldText, originals),
-    };
-    el.setAttribute("contenteditable", "plaintext-only");
+    const position = disambiguate(el, originals.get(el) ?? oldText, originals);
+    // Erst den Stand festhalten (Originalknoten in Originalreihenfolge), dann ggf.
+    // den Text neben einem Icon in den temporären Wrapper verschieben.
+    const nodes = snapshot(el);
+    const host = wrapText(el) ?? el;
+    editing = { el, host, nodes, oldText, ...position };
+    host.setAttribute("contenteditable", "plaintext-only");
     // Ältere Browser kennen "plaintext-only" nicht → normales contenteditable.
-    if (el.isContentEditable === false) el.setAttribute("contenteditable", "true");
-    el.setAttribute(EDITING_ATTR, "");
-    el.addEventListener("keydown", onEditKeyDown);
-    el.addEventListener("blur", onEditBlur);
-    el.addEventListener("paste", onEditPaste);
-    el.focus();
+    if (host.isContentEditable === false) host.setAttribute("contenteditable", "true");
+    host.setAttribute(EDITING_ATTR, "");
+    host.addEventListener("keydown", onEditKeyDown);
+    host.addEventListener("blur", onEditBlur);
+    host.addEventListener("paste", onEditPaste);
+    host.focus();
 
     // Gesamten Inhalt markieren: Tippen ersetzt den Text, statt ihn an der
     // Cursorposition einzufügen. Ein weiterer Klick setzt den Cursor wie gewohnt.
@@ -821,7 +935,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       const selection = window.getSelection();
       if (selection) {
         const range = document.createRange();
-        range.selectNodeContents(el);
+        range.selectNodeContents(host);
         selection.removeAllRanges();
         selection.addRange(range);
       }
