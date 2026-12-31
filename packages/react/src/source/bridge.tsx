@@ -1,11 +1,13 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useEditkraftSourceBridge, type UnwrapImageSrc } from "./bridge-core";
+import type { UnwrapImageSrc } from "./bridge-core";
+import { useEditkraftSourceBridge } from "./bridge-entry";
 
 /**
  * Next-Einstieg der Preview-Bridge (`@editkraft/react/source`). Der Kern liegt in
- * `bridge-core.tsx`; hier kommen nur die zwei Next-Spezifika dazu: der Pfad aus
+ * `bridge-core.tsx` und wird erst im Studio-iframe nachgeladen (`bridge-entry.ts`);
+ * hier kommen nur die zwei Next-Spezifika dazu: der Pfad aus
  * `usePathname` und das Zurückführen von `next/image`-Optimizer-URLs.
  *
  * Für Sites ohne Next (Vite + React …) gibt es `@editkraft/react/source/client`.

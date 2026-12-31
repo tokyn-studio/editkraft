@@ -1,8 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { render, cleanup, fireEvent } from "@testing-library/react";
 import { createMessage, parseMessage, sanitizeRichHtml } from "@editkraft/schema";
 import { EditkraftSourceBridge } from "./bridge";
+import { loadBridgeCore } from "./bridge-entry";
+
+// Der Kern wird in Produktion erst nach dem Handshake per import() nachgeladen.
+// Hier vorab laden: danach startet der Einstieg ihn synchronisiert mit dem Hello.
+beforeAll(async () => {
+  await loadBridgeCore();
+});
 
 const STUDIO = "https://studio.editkraft.test";
 const realParent = Object.getOwnPropertyDescriptor(window, "parent");
@@ -443,6 +450,83 @@ describe("EditkraftSourceBridge: formatierter Text (data-ek-rich)", () => {
     expect(el.hasAttribute("contenteditable")).toBe(false);
     expect(el.innerHTML).toBe("<p>One</p>");
     expect(sent("ek:git-rich-edit")).toHaveLength(4);
+  });
+
+  it("Revert zweier Edits desselben Blocks – ältester zuerst – zeigt das Original, nicht den Zwischenstand", () => {
+    const { rich } = setup("<p>One</p>");
+    const el = rich[0]!;
+    const edit = (text: string) => {
+      fireEvent.click(el);
+      el.querySelector("p")!.textContent = text;
+      fireEvent.input(el);
+      fireEvent.blur(el);
+    };
+    edit("Two");
+    edit("Three");
+    const [first, second] = sent("ek:git-rich-edit");
+    fromStudio(createMessage("ek:git-revert", { editId: first.editId }));
+    // Der jüngere Edit ist noch offen: Anzeige und "letztes gemeldetes Markup" bleiben.
+    expect(el.innerHTML).toBe("<p>Three</p>");
+    fromStudio(createMessage("ek:git-revert", { editId: second.editId }));
+    expect(el.innerHTML).toBe("<p>One</p>");
+    edit("Four");
+    expect(sent("ek:git-rich-edit")[2]).toMatchObject({ oldHtml: "<p>One</p>", newHtml: "<p>Four</p>" });
+  });
+
+  it("IME: Enter/Escape während einer Komposition gehören der IME", () => {
+    const { rich } = setup({ html: "Line one", tag: "p" });
+    const line = rich[0]!;
+    fireEvent.click(line);
+    for (const init of [
+      { key: "Enter", isComposing: true },
+      { key: "Enter", keyCode: 229 },
+      { key: "Escape", isComposing: true },
+    ]) {
+      const event = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+      line.dispatchEvent(event);
+      // Kein erzwungener Zeilenumbruch, kein Abbruch der Sitzung.
+      expect(event.defaultPrevented, JSON.stringify(init)).toBe(false);
+      expect(line.hasAttribute("contenteditable"), JSON.stringify(init)).toBe(true);
+    }
+    fireEvent.blur(line);
+    expect(sent("ek:git-rich-edit")).toHaveLength(0);
+  });
+
+  it("setzt defaultParagraphSeparator / styleWithCSS nach dem Editieren auf die vorherigen Werte zurück", () => {
+    const calls: [string, string | undefined][] = [];
+    // Minimaler Browser-Zustand: beide Einstellungen gelten dokumentweit.
+    const state = { separator: "div", styleWithCss: true };
+    const exec = vi.spyOn(document, "execCommand").mockImplementation((command, _ui, value) => {
+      calls.push([command, value]);
+      if (command === "defaultParagraphSeparator") state.separator = String(value);
+      if (command === "styleWithCSS") state.styleWithCss = value === "true";
+      return command === "defaultParagraphSeparator" || command === "styleWithCSS";
+    });
+    const doc = document as unknown as Record<string, unknown>;
+    const previous = { value: doc.queryCommandValue, state: doc.queryCommandState };
+    doc.queryCommandValue = (command: string) => (command === "defaultParagraphSeparator" ? state.separator : "");
+    doc.queryCommandState = (command: string) => command === "styleWithCSS" && state.styleWithCss;
+    try {
+      const { rich, button } = setup("<p>Para one</p>", { html: "Inline", tag: "p" });
+      fireEvent.click(rich[0]!);
+      expect(state.separator).toBe("p");
+      selectText(rich[0]!, "Para");
+      fireEvent.click(button("bold"));
+      expect(state.styleWithCss).toBe(false);
+      fireEvent.keyDown(rich[0]!, { key: "Escape" });
+      expect(state).toEqual({ separator: "div", styleWithCss: true });
+
+      // Ohne Absätze und ohne Toolbar-Befehl fasst die Sitzung nichts davon an.
+      calls.length = 0;
+      fireEvent.click(rich[1]!);
+      fireEvent.blur(rich[1]!);
+      expect(calls.filter(([command]) => command === "defaultParagraphSeparator" || command === "styleWithCSS")).toEqual([]);
+      expect(state).toEqual({ separator: "div", styleWithCss: true });
+    } finally {
+      exec.mockRestore();
+      doc.queryCommandValue = previous.value;
+      doc.queryCommandState = previous.state;
+    }
   });
 
   it("occurrence zählt gleichlautende formatierte Blöcke im Original", () => {

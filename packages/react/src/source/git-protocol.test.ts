@@ -1,0 +1,174 @@
+import { describe, expect, it } from "vitest";
+import {
+  PROTOCOL_CHANNEL,
+  PROTOCOL_VERSION,
+  createMessage,
+  ekMessage,
+  parseMessage,
+} from "@editkraft/schema";
+import { GIT_PROTOCOL_CHANNEL, GIT_PROTOCOL_VERSION, isGitHello } from "./git-hello";
+import { createGitMessage, parseGitStudioMessage } from "./git-protocol";
+
+/**
+ * Die Bridge prüft eingehende Nachrichten mit handgeschriebenen Guards statt mit
+ * Zod (Bundle-Größe der Kundenseite). Kanonisch bleiben die Zod-Schemas in
+ * `@editkraft/schema` – diese Tests halten beide deckungsgleich: dieselben
+ * Fixtures müssen von beiden angenommen bzw. abgelehnt werden, mit demselben Ergebnis.
+ */
+
+const STUDIO_TYPES = ["ek:git-hello", "ek:git-image-set", "ek:git-revert", "ek:git-mark-unresolvable"];
+const env = { channel: "editkraft", v: 1 };
+const long = (n: number) => "x".repeat(n);
+
+const fixtures: unknown[] = [
+  // --- gültig
+  { ...env, type: "ek:git-hello" },
+  { ...env, type: "ek:git-hello", extra: "wird entfernt" },
+  { ...env, type: "ek:git-image-set", editId: "e1", src: "blob:x" },
+  { ...env, type: "ek:git-image-set", editId: "", src: "" },
+  { ...env, type: "ek:git-image-set", editId: "e1", src: "blob:x", more: 1 },
+  { ...env, type: "ek:git-revert", editId: "e1" },
+  { ...env, type: "ek:git-revert", editId: "" },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: ["a"], reason: "no-source-literal" },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: ["a", "b"], reason: "" },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: [long(200)], reason: long(200) },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: Array.from({ length: 200 }, (_, i) => `e${i}`), reason: "r" },
+  // --- Umschlag
+  null,
+  undefined,
+  "ek:git-hello",
+  42,
+  [],
+  [{ ...env, type: "ek:git-hello" }],
+  {},
+  { type: "ek:git-hello" },
+  { channel: "editkraft", type: "ek:git-hello" },
+  { v: 1, type: "ek:git-hello" },
+  { channel: "other", v: 1, type: "ek:git-hello" },
+  { channel: "editkraft", v: 2, type: "ek:git-hello" },
+  { channel: "editkraft", v: "1", type: "ek:git-hello" },
+  { ...env },
+  { ...env, type: 1 },
+  { ...env, type: "ek:git-unknown" },
+  { ...env, type: "EK:GIT-HELLO" },
+  // --- Felder
+  { ...env, type: "ek:git-image-set", editId: "e1" },
+  { ...env, type: "ek:git-image-set", src: "x" },
+  { ...env, type: "ek:git-image-set", editId: 1, src: "x" },
+  { ...env, type: "ek:git-image-set", editId: "e1", src: null },
+  { ...env, type: "ek:git-revert" },
+  { ...env, type: "ek:git-revert", editId: null },
+  { ...env, type: "ek:git-revert", editId: ["e1"] },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: [], reason: "r" },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: "a", reason: "r" },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: ["a"] },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: ["a"], reason: 1 },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: [""], reason: "r" },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: ["a", 1], reason: "r" },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: ["a", null], reason: "r" },
+  // eslint-disable-next-line no-sparse-arrays
+  { ...env, type: "ek:git-mark-unresolvable", editIds: [, "a"], reason: "r" },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: [long(201)], reason: "r" },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: ["a"], reason: long(201) },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: Array.from({ length: 201 }, (_, i) => `e${i}`), reason: "r" },
+  { ...env, type: "ek:git-mark-unresolvable", editIds: { 0: "a", length: 1 }, reason: "r" },
+];
+
+/** Zod-Ergebnis, eingeschränkt auf die Nachrichten, die die Bridge empfängt. */
+function canonical(data: unknown) {
+  const message = parseMessage(data);
+  return message && STUDIO_TYPES.includes(message.type) ? message : null;
+}
+
+describe("Git-Protokoll: handgeschriebene Guards ≙ Zod-Schemas", () => {
+  it("Kanal und Version stimmen mit @editkraft/schema überein", () => {
+    expect(GIT_PROTOCOL_CHANNEL).toBe(PROTOCOL_CHANNEL);
+    expect(GIT_PROTOCOL_VERSION).toBe(PROTOCOL_VERSION);
+  });
+
+  it("deckt genau die Studio→Site-Nachrichten des Git-Modus ab", () => {
+    // Kommt im Schema eine neue ek:git-*-Nachricht dazu, muss hier entschieden
+    // werden, ob die Bridge sie empfängt (Guard) oder sendet (createGitMessage).
+    const gitTypes = ekMessage.options
+      .map((option) => option.shape.type.value as string)
+      .filter((type) => type.startsWith("ek:git-"));
+    expect(gitTypes.sort()).toEqual(
+      [
+        ...STUDIO_TYPES,
+        "ek:git-ready",
+        "ek:git-navigated",
+        "ek:git-text-edit",
+        "ek:git-rich-edit",
+        "ek:git-image-pick",
+      ].sort(),
+    );
+  });
+
+  it.each(fixtures.map((fixture) => [JSON.stringify(fixture) ?? String(fixture), fixture] as const))(
+    "%s",
+    (_label, fixture) => {
+      const expected = canonical(fixture);
+      expect(parseGitStudioMessage(fixture)).toEqual(expected);
+      expect(isGitHello(fixture)).toBe(expected?.type === "ek:git-hello");
+    },
+  );
+
+  it("nimmt Nachrichten des anderen Modus und der Gegenrichtung nicht an", () => {
+    for (const message of [
+      createMessage("ek:git-ready", { pathname: "/", annotated: 1 }),
+      createMessage("ek:git-navigated", { pathname: "/x" }),
+      createMessage("ek:select", { blockId: "b1" } as never),
+    ]) {
+      expect(parseGitStudioMessage(message)).toBeNull();
+      expect(isGitHello(message)).toBe(false);
+    }
+  });
+
+  it("wirft nie für fremde Daten", () => {
+    for (const data of [Object.create(null), new Map(), () => 1, Symbol("x"), 1n, new Date()]) {
+      expect(parseGitStudioMessage(data)).toBeNull();
+      expect(isGitHello(data)).toBe(false);
+    }
+  });
+
+  it("createGitMessage erzeugt, was das Schema als gültig ansieht – identisch zu createMessage", () => {
+    const cases = [
+      ["ek:git-ready", { pathname: "/a", annotated: 3 }],
+      ["ek:git-navigated", { pathname: "/b" }],
+      [
+        "ek:git-text-edit",
+        {
+          editId: "e1",
+          loc: "app/page.tsx:1:2",
+          pathname: "/",
+          oldText: "a",
+          newText: "b",
+          tag: "h1",
+          occurrence: { index: 0, total: 1 },
+          context: { before: null, after: "x" },
+        },
+      ],
+      [
+        "ek:git-rich-edit",
+        {
+          editId: "e2",
+          loc: null,
+          pathname: "/",
+          oldHtml: "<p>a</p>",
+          newHtml: "<p>b</p>",
+          oldText: "a",
+          newText: "b",
+          tag: "div",
+          occurrence: { index: 0, total: 1 },
+          context: { before: null, after: null },
+        },
+      ],
+      ["ek:git-image-pick", { editId: "e3", loc: null, pathname: "/", src: "/a.png", alt: "" }],
+    ] as const;
+    for (const [type, payload] of cases) {
+      const message = createGitMessage(type, payload as never);
+      expect(message).toEqual(createMessage(type, payload as never));
+      expect(parseMessage(message)).toEqual(message);
+    }
+  });
+});

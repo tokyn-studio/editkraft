@@ -1,10 +1,7 @@
 "use client";
 
-import {
-  useEditkraftSourceBridge,
-  type UnwrapImageSrc,
-  type WatchNavigation,
-} from "./bridge-core";
+import type { UnwrapImageSrc, WatchNavigation } from "./bridge-core";
+import { useEditkraftSourceBridge } from "./bridge-entry";
 
 /**
  * Routerunabhängiger Einstieg der Preview-Bridge (`@editkraft/react/source/client`)

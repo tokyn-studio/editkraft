@@ -1,10 +1,17 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { render, cleanup, fireEvent } from "@testing-library/react";
 import { createMessage } from "@editkraft/schema";
 import { EditkraftSourceBridge } from "./client";
+import { loadBridgeCore } from "./bridge-entry";
+
+// Der Kern wird in Produktion erst nach dem Handshake per import() nachgeladen.
+// Hier vorab laden: danach startet der Einstieg ihn synchronisiert mit dem Hello.
+beforeAll(async () => {
+  await loadBridgeCore();
+});
 
 const STUDIO = "https://studio.editkraft.test";
 const realParent = Object.getOwnPropertyDescriptor(window, "parent");
@@ -69,7 +76,7 @@ afterEach(() => {
 
 describe("EditkraftSourceBridge (routerunabhängig, @editkraft/react/source/client)", () => {
   it("importiert nichts aus next/* – weder der Einstieg noch der Kern", () => {
-    for (const file of ["client.tsx", "bridge-core.tsx", "rich.ts"]) {
+    for (const file of ["client.tsx", "bridge-entry.ts", "bridge-core.tsx", "git-hello.ts", "git-protocol.ts", "rich.ts"]) {
       const code = readFileSync(path.join(__dirname, file), "utf8");
       expect(code).not.toMatch(/from\s+["']next(\/|["'])/);
       expect(code).not.toMatch(/require\(["']next/);

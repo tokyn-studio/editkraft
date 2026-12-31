@@ -46,9 +46,11 @@ The Studio can open a pull request with exactly these two changes for you.
 ### What it does
 
 - **Build time, preview builds only:** a loader adds
-  `data-ek-loc="<file>:<line>:<col>"` to JSX host elements with text, to
+  `data-ek-loc="<file>:<line>:<col>"` to HTML elements with text, to
   `<Link>` and to `<img>` / `<Image>`. Production HTML is unchanged.
-- **In the browser:** the bridge is inert for regular visitors. Only when the
+- **In the browser:** the bridge is inert for regular visitors, and small:
+  the component you import is about 1 KB gzipped. The editor (about 10 KB
+  gzipped, no Zod) is a separate chunk, fetched only inside the Studio iframe. Only when the
   page is embedded in an iframe by an origin listed in `studioOrigins`, and
   that origin has sent a handshake, does it make annotated elements editable
   and report edits via `postMessage` — to that origin only. No network
@@ -107,8 +109,10 @@ dependency.
 | Vite 8 + React 19 + react-router 7 | early — tested with the repository's fixture app only |
 | Anything else (Pages Router, Remix, Astro, Vue, Svelte …) | not supported |
 
-- Only host elements, `<Link>` and `<Image>` are annotated — text passed to
-  your own components is editable where a host element finally renders it.
+- Only known HTML elements, custom elements, `<Link>` and `<Image>` are
+  annotated — text passed to your own components is editable where an HTML
+  element finally renders it. react-three-fiber elements and SVG internals are
+  never touched.
 - Text assembled from several parts (`© {year} {name}`) is not editable.
 - Formatted text (`dangerouslySetInnerHTML`) is editable with a small toolbar
   (bold, italic, link, bulleted list) as long as the block only uses `p`, `br`,

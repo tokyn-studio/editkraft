@@ -1,4 +1,4 @@
-import { RICH_HTML_ALLOWLIST, isSafeRichHref, sanitizeRichHtml } from "@editkraft/schema";
+import { RICH_HTML_ALLOWLIST, isSafeRichHref, sanitizeRichHtml } from "@editkraft/schema/rich-html";
 
 /**
  * DOM-Helfer für formatierten Text im Git-Modus (`data-ek-rich`): Konformitäts-

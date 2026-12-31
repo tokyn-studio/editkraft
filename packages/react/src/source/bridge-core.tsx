@@ -1,14 +1,8 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import {
-  createMessage,
-  isAllowedOrigin,
-  isSafeRichHref,
-  parseMessage,
-  sanitizeRichHtml,
-  type EkMessage,
-} from "@editkraft/schema";
+import { isSafeRichHref, sanitizeRichHtml } from "@editkraft/schema/rich-html";
+import { GIT_SESSION_KEY } from "./git-hello";
+import { createGitMessage, parseGitStudioMessage, type GitSiteMessage } from "./git-protocol";
 import { canHoldBlocks, normalizeRich, richConforms, serializeRich } from "./rich";
 
 /**
@@ -19,9 +13,11 @@ import { canHoldBlocks, normalizeRich, richConforms, serializeRich } from "./ric
  * Bewusst getrennt von `preview.tsx` (Block-/Supabase-Modus) und ohne React-State:
  * die Bridge arbeitet rein auf dem gerenderten DOM der Kundenseite.
  *
- * Diese Datei importiert nichts aus `next/*`. Die Einstiege liegen daneben:
- * `bridge.tsx` (Next: `usePathname`, `/_next/image`) und `client.tsx`
- * (routerunabhängig: History-API).
+ * Diese Datei importiert nichts aus `next/*`, kein React und kein Zod. Sie wird
+ * NIE statisch gebunden: `bridge-entry.ts` lädt sie per `import()` erst nach, wenn
+ * die Seite im iframe läuft und eine erlaubte Studio-Origin sich gemeldet hat.
+ * Die Einstiege liegen daneben: `bridge.tsx` (Next: `usePathname`,
+ * `/_next/image`) und `client.tsx` (routerunabhängig: History-API).
  */
 
 const LOC_ATTR = "data-ek-loc";
@@ -36,7 +32,7 @@ const REGISTRY_KEY = "__editkraftGitBridge";
 const HOVER_ATTR = "data-ek-git-hover";
 const EDITING_ATTR = "data-ek-git-editing";
 const UI_ATTR = "data-ek-git-ui";
-const SESSION_KEY = "editkraft:git-studio-origin";
+const SESSION_KEY = GIT_SESSION_KEY;
 // Vom Studio als "nicht im Quelltext auffindbar" gemeldet (ek:git-mark-unresolvable);
 // der Wert ist der gemeldete Grund.
 const UNRESOLVABLE_ATTR = "data-ek-git-unresolvable";
@@ -88,6 +84,10 @@ type RichEditing = {
   dirty: boolean;
   occurrence: { index: number; total: number };
   context: { before: string | null; after: string | null };
+  /** Dokument-globale Editor-Einstellungen VOR dieser Sitzung – nur gesetzt, wenn
+   *  die Sitzung sie verändert hat; `finishRich` stellt sie wieder her. */
+  previousSeparator: string | null;
+  previousStyleWithCss: boolean | null;
 };
 
 // Fallback, falls getComputedStyle keinen display-Wert liefert (losgelöste Knoten).
@@ -281,6 +281,20 @@ function exec(command: string, value?: string): boolean {
     return typeof document.execCommand === "function" && document.execCommand(command, false, value);
   } catch {
     return false;
+  }
+}
+
+/** Läuft gerade eine IME-Komposition? `keyCode` 229 deckt Browser ab, die
+ *  `isComposing` beim bestätigenden Enter nicht (mehr) setzen (Safari). */
+function isComposing(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
+function queryValue(command: string): string {
+  try {
+    return typeof document.queryCommandValue === "function" ? document.queryCommandValue(command) : "";
+  } catch {
+    return "";
   }
 }
 
@@ -517,7 +531,7 @@ function createRichToolbar(handlers: {
   return api;
 }
 
-interface Bridge {
+export interface Bridge {
   navigated(pathname: string): void;
   destroy(): void;
 }
@@ -535,7 +549,13 @@ function registry(): Registry {
   return (host[REGISTRY_KEY] ??= { active: null, ready: null });
 }
 
-function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
+/**
+ * Startet die Bridge. `hello` = Origin eines Handshakes, den der Einstieg
+ * (`bridge-entry.ts`) bereits empfangen und geprüft hat: er wird sofort mit
+ * `ek:git-ready` beantwortet. Aufrufer müssen sichergestellt haben, dass die
+ * Seite in einem iframe läuft.
+ */
+export function createBridge(origins: string[], options: BridgeOptions = {}, hello?: string): Bridge {
   const shared = registry();
   // Idempotent: eine zweite Instanz (doppelt eingebundene Komponente, Re-Mount ohne
   // Cleanup) ersetzt die erste, statt Listener zu verdoppeln.
@@ -596,7 +616,7 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
     return true;
   };
 
-  const post = (message: EkMessage) => {
+  const post = (message: GitSiteMessage) => {
     if (studioOrigin) parent.postMessage(message, studioOrigin);
   };
 
@@ -727,7 +747,7 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
       // Erster Edit dieses Elements: oldText ist der Text aus dem Quelltext.
       if (!originals.has(el)) originals.set(el, oldText);
       post(
-        createMessage("ek:git-text-edit", {
+        createGitMessage("ek:git-text-edit", {
           editId,
           loc: el.getAttribute(LOC_ATTR),
           pathname: window.location.pathname,
@@ -743,6 +763,12 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
   };
 
   function onEditKeyDown(event: KeyboardEvent) {
+    // IME (japanisch, chinesisch, koreanisch …): Enter/Escape gehören der laufenden
+    // Komposition (Kandidat bestätigen/verwerfen), nicht dem Edit.
+    if (isComposing(event)) {
+      event.stopPropagation();
+      return;
+    }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       finishEdit(true);
@@ -858,7 +884,9 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
     const current = rich;
     if (!current) return null;
     if (document.activeElement !== current.el) current.el.focus();
-    // Der Browser soll Tags schreiben, keine `style`-Attribute.
+    // Der Browser soll Tags schreiben, keine `style`-Attribute. Die Einstellung
+    // gilt dokumentweit – den vorherigen Wert merken, finishRich setzt ihn zurück.
+    if (current.previousStyleWithCss === null) current.previousStyleWithCss = queryState("styleWithCSS");
     exec("styleWithCSS", "false");
     if (command === "bold") {
       if (!exec("bold")) wrapSelection(current.keepB ? "b" : "strong");
@@ -911,6 +939,10 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
     el.removeAttribute("contenteditable");
     el.removeAttribute(EDITING_ATTR);
     toolbar?.hide();
+    // `defaultParagraphSeparator` / `styleWithCSS` gelten für das ganze Dokument:
+    // andere Editoren der Seite sollen sie so vorfinden wie vor der Sitzung.
+    if (current.previousSeparator !== null) exec("defaultParagraphSeparator", current.previousSeparator);
+    if (current.previousStyleWithCss) exec("styleWithCSS", "true");
 
     let newHtml: string | null = null;
     if (commit && current.dirty) {
@@ -930,7 +962,7 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
       if (!richOriginals.has(el)) richOriginals.set(el, current.oldHtml);
       richCurrent.set(el, newHtml);
       post(
-        createMessage("ek:git-rich-edit", {
+        createGitMessage("ek:git-rich-edit", {
           editId,
           loc: el.getAttribute(LOC_ATTR),
           pathname: window.location.pathname,
@@ -950,6 +982,11 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
   function onRichKeyDown(event: KeyboardEvent) {
     const current = rich;
     if (!current) return;
+    // IME: siehe onEditKeyDown.
+    if (isComposing(event)) {
+      event.stopPropagation();
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       finishRich(false);
@@ -1034,6 +1071,8 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
       dirty: false,
       occurrence: { index: Math.max(0, sameMarkup.indexOf(el)), total: Math.max(1, sameMarkup.length) },
       context: richContext(el, originals),
+      previousSeparator: null,
+      previousStyleWithCss: null,
     };
     el.setAttribute("contenteditable", "true");
     el.setAttribute(EDITING_ATTR, "");
@@ -1044,7 +1083,11 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
     el.addEventListener("input", onRichInput);
     document.addEventListener("selectionchange", onRichSelection);
     el.focus();
-    if (paragraphs) exec("defaultParagraphSeparator", "p");
+    if (paragraphs) {
+      // Ohne Auskunft des Browsers gilt dessen Standard (`div`).
+      rich.previousSeparator = queryValue("defaultParagraphSeparator") || "div";
+      exec("defaultParagraphSeparator", "p");
+    }
 
     // Cursor an die Klickstelle (nicht alles markieren: Tippen würde sonst die
     // gesamte Formatierung ersetzen); ohne Klickposition ans Ende.
@@ -1090,7 +1133,7 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
       sizes: img.getAttribute("sizes"),
     });
     post(
-      createMessage("ek:git-image-pick", {
+      createGitMessage("ek:git-image-pick", {
         editId,
         loc: img.getAttribute(LOC_ATTR),
         pathname: window.location.pathname,
@@ -1150,7 +1193,7 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
     if (shared.ready?.origin === origin && shared.ready.pathname === lastPath) return;
     shared.ready = { origin, pathname: lastPath };
     const annotated = document.querySelectorAll(`[${LOC_ATTR}]`).length;
-    post(createMessage("ek:git-ready", { pathname: lastPath, annotated }));
+    post(createGitMessage("ek:git-ready", { pathname: lastPath, annotated }));
   };
 
   const activate = (origin: string, solicited: boolean) => {
@@ -1202,18 +1245,48 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
     if (solicited) sendReady();
   };
 
-  /** Nimmt einen Edit lokal zurück; liefert das betroffene Element (oder null). */
+  /**
+   * Nimmt einen Edit lokal zurück; liefert das betroffene Element (oder null).
+   *
+   * Mehrere Edits desselben Elements bilden eine Kette (Original → A → B …); jeder
+   * Eintrag kennt den Stand VOR sich. Zurückgenommen wird in beliebiger Reihenfolge:
+   *  - der JÜNGSTE Edit: das Element zeigt wieder den Stand vor ihm;
+   *  - ein ÄLTERER Edit: die Anzeige bleibt (sie gehört dem jüngeren, noch offenen
+   *    Edit), aber dessen "Stand davor" rückt auf den des entfernten Edits vor.
+   * So zeigt das Element nach dem letzten Revert immer sein echtes Original – nie
+   * einen Zwischenstand.
+   */
   const revert = (editId: string): HTMLElement | null => {
     const record = edits.get(editId);
     if (!record) return null;
+    // Map = Einfügereihenfolge: der nächste spätere Edit desselben Elements.
+    let after = false;
+    let later: EditRecord | undefined;
+    for (const [id, other] of edits) {
+      if (id === editId) after = true;
+      else if (after && other.el === record.el && other.kind === record.kind) {
+        later = other;
+        break;
+      }
+    }
     edits.delete(editId);
     if (record.kind === "text") {
+      if (later?.kind === "text") {
+        later.nodes = record.nodes;
+        later.original = record.original;
+        return record.el;
+      }
       if (editing?.el === record.el) finishEdit(false);
       restore(record.el, record.nodes);
       // Kein Edit dieses Elements mehr offen → es zeigt wieder sein Original.
       const stillEdited = Array.from(edits.values()).some((other) => other.el === record.el);
       if (!stillEdited) originals.delete(record.el);
     } else if (record.kind === "rich") {
+      if (later?.kind === "rich") {
+        later.saved = record.saved;
+        later.oldHtml = record.oldHtml;
+        return record.el;
+      }
       if (rich?.el === record.el) finishRich(false);
       restoreRich(record.el, record.saved);
       const stillEdited = Array.from(edits.values()).some((other) => other.el === record.el);
@@ -1223,6 +1296,12 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
         richOriginals.delete(record.el);
       }
     } else {
+      if (later?.kind === "image") {
+        later.src = record.src;
+        later.srcset = record.srcset;
+        later.sizes = record.sizes;
+        return record.el;
+      }
       setAttr(record.el, "srcset", record.srcset);
       setAttr(record.el, "sizes", record.sizes);
       setAttr(record.el, "src", record.src);
@@ -1232,8 +1311,8 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
 
   const onMessage = (event: MessageEvent) => {
     if (event.source !== parent) return;
-    if (!isAllowedOrigin(event.origin, origins)) return;
-    const message = parseMessage(event.data);
+    if (!origins.includes(event.origin)) return;
+    const message = parseGitStudioMessage(event.data);
     if (!message) return;
 
     if (message.type === "ek:git-hello") {
@@ -1293,7 +1372,7 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
 
   try {
     const stored = window.sessionStorage.getItem(SESSION_KEY);
-    if (stored && isAllowedOrigin(stored, origins)) activate(stored, false);
+    if (stored && origins.includes(stored)) activate(stored, false);
   } catch {
     // siehe oben
   }
@@ -1303,7 +1382,7 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
       if (!studioOrigin || pathname === lastPath) return;
       lastPath = pathname;
       hidePill();
-      post(createMessage("ek:git-navigated", { pathname }));
+      post(createGitMessage("ek:git-navigated", { pathname }));
     },
     destroy() {
       if (destroyed) return;
@@ -1333,47 +1412,7 @@ function createBridge(origins: string[], options: BridgeOptions = {}): Bridge {
     },
   };
   shared.active = bridge;
+  // Der Handshake kam schon beim Einstieg an (der Kern wurde erst danach geladen).
+  if (hello !== undefined && origins.includes(hello)) activate(hello, true);
   return bridge;
-}
-
-/**
- * Hook hinter allen Einstiegen. Hängt nichts an, solange die Seite nicht in einem
- * iframe läuft UND eine erlaubte Studio-Origin den Handshake (`ek:git-hello`)
- * geschickt hat – für normale Besucher ist er wirkungslos.
- *
- * `pathname`: vom Router gelieferter Pfad (Next: `usePathname`). Einstiege ohne
- * Router-Anbindung lassen ihn weg und übergeben stattdessen `watchNavigation`.
- * Die Optionen werden beim Mount gelesen; spätere Änderungen wirken nicht.
- */
-export function useEditkraftSourceBridge(
-  studioOrigins: string | string[],
-  options: BridgeOptions & { pathname?: string | null | undefined } = {},
-): void {
-  const { pathname } = options;
-  const bridgeRef = useRef<Bridge | null>(null);
-  const optionsRef = useRef<BridgeOptions>(options);
-  optionsRef.current = options;
-  const originsKey = (Array.isArray(studioOrigins) ? studioOrigins : [studioOrigins])
-    .filter(Boolean)
-    .join("\n");
-
-  useEffect(() => {
-    if (typeof window === "undefined" || window.parent === window) return;
-    const origins = originsKey ? originsKey.split("\n") : [];
-    if (origins.length === 0) return;
-    const bridge = createBridge(origins, {
-      unwrapImageSrc: (src, img) => optionsRef.current.unwrapImageSrc?.(src, img),
-      watchNavigation: optionsRef.current.watchNavigation,
-    });
-    bridgeRef.current = bridge;
-    return () => {
-      bridge.destroy();
-      bridgeRef.current = null;
-    };
-  }, [originsKey]);
-
-  useEffect(() => {
-    if (pathname === undefined) return;
-    bridgeRef.current?.navigated(pathname ?? window.location.pathname);
-  }, [pathname]);
 }

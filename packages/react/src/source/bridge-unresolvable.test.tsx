@@ -1,8 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, useState } from "react";
 import { render, cleanup, fireEvent } from "@testing-library/react";
 import { createMessage } from "@editkraft/schema";
 import { EditkraftSourceBridge } from "./bridge";
+import { loadBridgeCore } from "./bridge-entry";
+
+// Der Kern wird in Produktion erst nach dem Handshake per import() nachgeladen.
+// Hier vorab laden: danach startet der Einstieg ihn synchronisiert mit dem Hello.
+beforeAll(async () => {
+  await loadBridgeCore();
+});
 
 const STUDIO = "https://studio.editkraft.test";
 const TEXT_NOTICE = "This text is managed elsewhere and can't be changed here";

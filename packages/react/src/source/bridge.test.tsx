@@ -1,8 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, StrictMode } from "react";
 import { render, cleanup, fireEvent } from "@testing-library/react";
 import { createMessage } from "@editkraft/schema";
 import { EditkraftSourceBridge } from "./bridge";
+import { loadBridgeCore } from "./bridge-entry";
+
+// Der Kern wird in Produktion erst nach dem Handshake per import() nachgeladen.
+// Hier vorab laden: danach startet der Einstieg ihn synchronisiert mit dem Hello.
+beforeAll(async () => {
+  await loadBridgeCore();
+});
 
 const STUDIO = "https://studio.editkraft.test";
 const realParent = Object.getOwnPropertyDescriptor(window, "parent");
@@ -243,6 +250,101 @@ describe("EditkraftSourceBridge", () => {
     expect(h1.textContent).toBe("Neu");
     fromStudio(createMessage("ek:git-revert", { editId: edit.editId }));
     expect(h1.textContent).toBe("Hello   world");
+  });
+
+  it("Revert zweier Edits desselben Elements – ältester zuerst – zeigt das Original, nicht den Zwischenstand", () => {
+    embed();
+    const { container } = render(<Page />);
+    fromStudio(createMessage("ek:git-hello", {}));
+    const h1 = container.querySelector("h1")!;
+    const edit = (text: string) => {
+      fireEvent.click(h1);
+      h1.textContent = text;
+      fireEvent.blur(h1);
+    };
+    edit("First");
+    edit("Second");
+    const [first, second] = sent("ek:git-text-edit");
+    expect(second.oldText).toBe("First");
+
+    // Ältester zuerst: der jüngere Edit ist noch offen, seine Anzeige bleibt.
+    fromStudio(createMessage("ek:git-revert", { editId: first.editId }));
+    expect(h1.textContent).toBe("Second");
+    fromStudio(createMessage("ek:git-revert", { editId: second.editId }));
+    expect(h1.textContent).toBe("Hello   world");
+
+    // Umgekehrt (jüngster zuerst) wie bisher: Schritt für Schritt zurück.
+    edit("Third");
+    edit("Fourth");
+    const [, , third, fourth] = sent("ek:git-text-edit");
+    expect(third.oldText).toBe("Hello world");
+    fromStudio(createMessage("ek:git-revert", { editId: fourth.editId }));
+    expect(h1.textContent).toBe("Third");
+    fromStudio(createMessage("ek:git-revert", { editId: third.editId }));
+    expect(h1.textContent).toBe("Hello   world");
+
+    // Drei Edits, der mittlere zuerst: am Ende steht trotzdem das Original.
+    edit("A");
+    edit("B");
+    edit("C");
+    const [a, b, c] = sent("ek:git-text-edit").slice(4);
+    fromStudio(createMessage("ek:git-revert", { editId: b.editId }));
+    expect(h1.textContent).toBe("C");
+    fromStudio(createMessage("ek:git-revert", { editId: c.editId }));
+    expect(h1.textContent).toBe("A");
+    fromStudio(createMessage("ek:git-revert", { editId: a.editId }));
+    expect(h1.textContent).toBe("Hello   world");
+    // Danach zählt wieder der DOM-Text als Original.
+    edit("Again");
+    expect(sent("ek:git-text-edit").at(-1).oldText).toBe("Hello world");
+  });
+
+  it("Revert zweier Bild-Edits – ältester zuerst – stellt das ursprüngliche Bild wieder her", () => {
+    embed();
+    const { container } = render(<Page />);
+    fromStudio(createMessage("ek:git-hello", {}));
+    const img = container.querySelector("img")!;
+    fireEvent.click(img);
+    const [one] = sent("ek:git-image-pick");
+    fromStudio(createMessage("ek:git-image-set", { editId: one.editId, src: "blob:one" }));
+    fireEvent.click(img);
+    const two = sent("ek:git-image-pick")[1];
+    fromStudio(createMessage("ek:git-image-set", { editId: two.editId, src: "blob:two" }));
+
+    fromStudio(createMessage("ek:git-revert", { editId: one.editId }));
+    expect(img.getAttribute("src")).toBe("blob:two");
+    fromStudio(createMessage("ek:git-revert", { editId: two.editId }));
+    expect(img.getAttribute("src")).toBe("/_next/image?url=%2Fhero.jpg&w=640&q=75");
+    expect(img.getAttribute("srcset")).toBe("/a 1x, /b 2x");
+  });
+
+  it("IME: Enter/Escape während einer Komposition beenden den Edit nicht", () => {
+    embed();
+    const { container } = render(<Page />);
+    fromStudio(createMessage("ek:git-hello", {}));
+    const h1 = container.querySelector("h1")!;
+    fireEvent.click(h1);
+    h1.textContent = "こんにちは";
+
+    // Bestätigt den Kandidaten der IME – nicht den Edit.
+    for (const init of [
+      { key: "Enter", isComposing: true },
+      { key: "Enter", keyCode: 229 }, // Safari: isComposing ist beim bestätigenden Enter schon false
+      { key: "Process", keyCode: 229 },
+      { key: "Escape", isComposing: true },
+    ]) {
+      const event = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+      h1.dispatchEvent(event);
+      expect(event.defaultPrevented, JSON.stringify(init)).toBe(false);
+      expect(h1.hasAttribute("contenteditable"), JSON.stringify(init)).toBe(true);
+    }
+    expect(sent("ek:git-text-edit")).toHaveLength(0);
+    expect(h1.textContent).toBe("こんにちは");
+
+    // Das Enter NACH der Komposition committet wie gewohnt.
+    fireEvent.keyDown(h1, { key: "Enter" });
+    expect(h1.hasAttribute("contenteditable")).toBe(false);
+    expect(sent("ek:git-text-edit")[0]).toMatchObject({ newText: "こんにちは" });
   });
 
   it("räumt beim Unmount Listener und UI auf", () => {

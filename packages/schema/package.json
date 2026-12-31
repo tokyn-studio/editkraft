@@ -41,6 +41,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
+    },
+    "./rich-html": {
+      "types": "./dist/rich-html.d.ts",
+      "import": "./dist/rich-html.js",
+      "require": "./dist/rich-html.cjs"
     }
   },
   "main": "./dist/index.cjs",
