@@ -124,8 +124,11 @@ root component. See [Vite + React](docs/GIT-MODE.md#vite--react).
   Vercel preview deployment once the config is wrapped. If your previews are
   public and you consider paths sensitive, protect the previews or set
   `EDITKRAFT_SOURCE=0` and enable annotation only for the draft branch.
-- The bridge component (and the message schemas it validates with) is part of
-  your production client bundle, where it stays inert.
+- Only a tiny entry of the bridge (about 1 KB gzipped: the iframe check and
+  the handshake gate) is part of your production client bundle, where it stays
+  inert. The editor itself is a separate chunk that is fetched only inside an
+  iframe, after an allowed Studio origin has sent the handshake. Neither part
+  contains Zod.
 - What goes over `postMessage`: the current pathname, the number of annotated
   elements, and — when the editor changes something — the element's
   `data-ek-loc`, tag name, old and new text (or image `src`/`alt`) and up to 80
@@ -157,9 +160,12 @@ build.
 
 ## Limitations
 
-- **Only host elements, `Link` and `Image` are annotated.** Lowercase JSX tags
-  (`<h1>`, `<p>`, `<img>` …), `next/link`'s `<Link>` and `<Image>` get a
-  location. Text passed through your own components
+- **Only HTML elements, `Link` and `Image` are annotated.** Known HTML tags
+  that can hold text or images (`<h1>`, `<p>`, `<img>` …), custom elements
+  (`<my-card>`), `next/link`'s `<Link>` and `<Image>` get a location. Other
+  lowercase tags are left alone — react-three-fiber elements (`<mesh>`,
+  `<group>`), everything inside `<svg>` / `<math>`, form fields and table
+  scaffolding. Text passed through your own components
   (`<Button>Book now</Button>`, `<Heading title="…" />`) is only editable where
   that component finally renders it into a host element with the text as a
   direct child.
