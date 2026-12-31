@@ -8,7 +8,7 @@ import { textAnomaly } from "./bridge-core";
 
 // Ableitung von altem und neuem Text bei Klartext-Edits: nur aus der DOM-Struktur
 // (Textknoten + <br>), zerlegter Text (Hüllen pro Zeichen/Wort), Umbrüche in
-// einzeiligen Elementen, Plausibilitätsprüfung vor dem Senden.
+// einzeiligen Elementen, Plausibilitätsprüfung vor dem Senden – und `ek:git-key`.
 // Was am Layout hängt (Flex-Kinder, `display` aus Stylesheets), prüft zusätzlich
 // der Headless-Chrome-Lauf (siehe docs/GIT-MODE.md, "Text derivation").
 
@@ -433,5 +433,62 @@ describe("Einzeilige Elemente: keine Umbrüche", () => {
     const drop = new Event("drop", { bubbles: true, cancelable: true });
     h1.dispatchEvent(drop);
     expect(drop.defaultPrevented).toBe(true);
+  });
+});
+
+describe("ek:git-key", () => {
+  it("Escape außerhalb eines Edits wird gemeldet – die Seite behält die Taste", () => {
+    setup();
+    const event = key(document.body, { key: "Escape" });
+    const [message] = sent("ek:git-key");
+    expect(message).toEqual(createMessage("ek:git-key", { key: "Escape" }));
+    expect(parseMessage(message)).toEqual(message);
+    expect(event.defaultPrevented).toBe(false);
+    expect(post.mock.calls[0]![1]).toBe(STUDIO);
+    // Andere Tasten, Auto-Repeat und IME-Kompositionen nicht.
+    key(document.body, { key: "Enter" });
+    key(document.body, { key: "Escape", repeat: true });
+    key(document.body, { key: "Escape", isComposing: true });
+    expect(sent("ek:git-key")).toHaveLength(1);
+  });
+
+  it("während eines Text-Edits bricht Escape nur den Edit ab", () => {
+    const { $ } = setup();
+    const h1 = $("title");
+    fireEvent.click(h1);
+    h1.textContent = "Changed";
+    key(h1, { key: "Escape" });
+    expect(h1.hasAttribute("contenteditable")).toBe(false);
+    expect(h1.textContent).toBe("Hello world");
+    expect(sent("ek:git-key")).toEqual([]);
+    expect(sent("ek:git-text-edit")).toEqual([]);
+    // Danach, ohne Edit: wird gemeldet.
+    key(h1, { key: "Escape" });
+    expect(sent("ek:git-key")).toHaveLength(1);
+  });
+
+  it("während eines formatierten Edits (auch aus der Toolbar) nicht", () => {
+    const { $ } = setup();
+    const richEl = $("rich");
+    fireEvent.click(richEl);
+    expect(richEl.getAttribute("contenteditable")).toBe("true");
+    const toolbar = document.querySelector("[data-ek-git-ui][role='toolbar']")!;
+    key(toolbar.querySelector("button")!, { key: "Escape" });
+    expect(sent("ek:git-key")).toEqual([]);
+    key(richEl, { key: "Escape" });
+    expect(richEl.hasAttribute("contenteditable")).toBe(false);
+    expect(sent("ek:git-key")).toEqual([]);
+  });
+
+  it("vor dem Handshake und nach dem Unmount wird nichts gemeldet", () => {
+    Object.defineProperty(window, "parent", { value: fakeParent, configurable: true });
+    const { unmount } = render(<Page />);
+    key(document.body, { key: "Escape" });
+    expect(post).not.toHaveBeenCalled();
+    fromStudio(createMessage("ek:git-hello", {}));
+    post.mockClear();
+    unmount();
+    key(document.body, { key: "Escape" });
+    expect(post).not.toHaveBeenCalled();
   });
 });

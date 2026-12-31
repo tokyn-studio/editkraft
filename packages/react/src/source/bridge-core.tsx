@@ -1016,6 +1016,17 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     else if (pillTarget && !pillTimer) pillTimer = setTimeout(hidePill, 300);
   };
 
+  // Escape in der Seite, während NICHT editiert wird: ans Studio weiterreichen (der
+  // Fokus liegt im iframe, das Studio sähe die Taste sonst nie). Capture-Phase: ein
+  // laufender Edit ist hier noch offen – sein Escape bricht nur ihn ab. Die Seite
+  // selbst behält die Taste (Menü schließen …): kein preventDefault.
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.repeat || isComposing(event)) return;
+    if (editing || rich) return;
+    if (toolbar?.contains(event.target)) return;
+    post(createGitMessage("ek:git-key", { key: "Escape" }));
+  };
+
   const onScroll = () => {
     hidePill();
     hideNotice();
@@ -1648,6 +1659,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
 
       document.addEventListener("click", onClick, true);
       document.addEventListener("mouseover", onMouseOver, true);
+      document.addEventListener("keydown", onKeyDown, true);
       window.addEventListener("scroll", onScroll, true);
       // Routenwechsel erst ab jetzt beobachten (History-Patch nur im Studio-iframe).
       try {
@@ -1860,6 +1872,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       toolbar?.destroy();
       document.removeEventListener("click", onClick, true);
       document.removeEventListener("mouseover", onMouseOver, true);
+      document.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("scroll", onScroll, true);
       if (pillTimer) clearTimeout(pillTimer);
       if (noticeTimer) clearTimeout(noticeTimer);
