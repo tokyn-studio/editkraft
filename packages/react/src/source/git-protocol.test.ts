@@ -16,7 +16,14 @@ import { createGitMessage, parseGitStudioMessage } from "./git-protocol";
  * Fixtures müssen von beiden angenommen bzw. abgelehnt werden, mit demselben Ergebnis.
  */
 
-const STUDIO_TYPES = ["ek:git-hello", "ek:git-image-set", "ek:git-revert", "ek:git-mark-unresolvable"];
+const STUDIO_TYPES = [
+  "ek:git-hello",
+  "ek:git-image-set",
+  "ek:git-revert",
+  "ek:git-mark-unresolvable",
+  "ek:git-get-scroll",
+  "ek:git-set-scroll",
+];
 const env = { channel: "editkraft", v: 1 };
 const long = (n: number) => "x".repeat(n);
 
@@ -33,6 +40,11 @@ const fixtures: unknown[] = [
   { ...env, type: "ek:git-mark-unresolvable", editIds: ["a", "b"], reason: "" },
   { ...env, type: "ek:git-mark-unresolvable", editIds: [long(200)], reason: long(200) },
   { ...env, type: "ek:git-mark-unresolvable", editIds: Array.from({ length: 200 }, (_, i) => `e${i}`), reason: "r" },
+  { ...env, type: "ek:git-get-scroll" },
+  { ...env, type: "ek:git-get-scroll", x: 1, extra: "wird entfernt" },
+  { ...env, type: "ek:git-set-scroll", x: 0, y: 0 },
+  { ...env, type: "ek:git-set-scroll", x: 12.5, y: 4800, smooth: true },
+  { ...env, type: "ek:git-set-scroll", x: -20, y: 1e9 },
   // --- Umschlag
   null,
   undefined,
@@ -72,6 +84,17 @@ const fixtures: unknown[] = [
   { ...env, type: "ek:git-mark-unresolvable", editIds: ["a"], reason: long(201) },
   { ...env, type: "ek:git-mark-unresolvable", editIds: Array.from({ length: 201 }, (_, i) => `e${i}`), reason: "r" },
   { ...env, type: "ek:git-mark-unresolvable", editIds: { 0: "a", length: 1 }, reason: "r" },
+  { ...env, type: "ek:git-set-scroll" },
+  { ...env, type: "ek:git-set-scroll", x: 1 },
+  { ...env, type: "ek:git-set-scroll", y: 1 },
+  { ...env, type: "ek:git-set-scroll", x: "1", y: 2 },
+  { ...env, type: "ek:git-set-scroll", x: 1, y: null },
+  { ...env, type: "ek:git-set-scroll", x: Number.NaN, y: 0 },
+  { ...env, type: "ek:git-set-scroll", x: 0, y: Number.POSITIVE_INFINITY },
+  { ...env, type: "ek:git-set-scroll", x: Number.NEGATIVE_INFINITY, y: 0 },
+  { ...env, type: "ek:git-set-scroll", x: [1], y: 0 },
+  // Gegenrichtung: die Site SENDET ek:git-scroll, sie empfängt es nicht.
+  { ...env, type: "ek:git-scroll", x: 1, y: 2 },
 ];
 
 /** Zod-Ergebnis, eingeschränkt auf die Nachrichten, die die Bridge empfängt. */
@@ -100,6 +123,7 @@ describe("Git-Protokoll: handgeschriebene Guards ≙ Zod-Schemas", () => {
         "ek:git-text-edit",
         "ek:git-rich-edit",
         "ek:git-image-pick",
+        "ek:git-scroll",
       ].sort(),
     );
   });
@@ -161,8 +185,10 @@ describe("Git-Protokoll: handgeschriebene Guards ≙ Zod-Schemas", () => {
           tag: "div",
           occurrence: { index: 0, total: 1 },
           context: { before: null, after: null },
+          formattingChanged: false,
         },
       ],
+      ["ek:git-scroll", { x: 0, y: 1234.5 }],
       ["ek:git-image-pick", { editId: "e3", loc: null, pathname: "/", src: "/a.png", alt: "" }],
     ] as const;
     for (const [type, payload] of cases) {

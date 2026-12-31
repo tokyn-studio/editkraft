@@ -159,6 +159,9 @@ describe("Git-Modus-Messages", () => {
       createMessage("ek:git-image-set", { editId: "e2", src: "blob:x" }),
       createMessage("ek:git-revert", { editId: "e1" }),
       createMessage("ek:git-mark-unresolvable", { editIds: ["e1", "e2"], reason: "no-source-literal" }),
+      createMessage("ek:git-get-scroll", {}),
+      createMessage("ek:git-scroll", { x: 0, y: 1234.5 }),
+      createMessage("ek:git-set-scroll", { x: 0, y: 1234.5 }),
     ];
     for (const msg of messages) {
       expect(msg.channel).toBe(PROTOCOL_CHANNEL);
@@ -208,5 +211,20 @@ describe("Git-Modus-Messages", () => {
       parseMessage({ ...mark, editIds: Array.from({ length: 201 }, (_, i) => `e${i}`), reason: "x" }),
     ).toBeNull();
     expect(parseMessage({ channel: "other", v: 1, type: "ek:git-hello" })).toBeNull();
+  });
+
+  it("Scroll-Nachrichten: x und y sind endliche Zahlen", () => {
+    const env = { channel: PROTOCOL_CHANNEL, v: PROTOCOL_VERSION };
+    for (const type of ["ek:git-scroll", "ek:git-set-scroll"]) {
+      expect(parseMessage({ ...env, type, x: 0, y: 0 })).toEqual({ ...env, type, x: 0, y: 0 });
+      expect(parseMessage({ ...env, type, x: -3, y: 10.25 })).not.toBeNull();
+      expect(parseMessage({ ...env, type, x: 0 })).toBeNull();
+      expect(parseMessage({ ...env, type, y: 0 })).toBeNull();
+      expect(parseMessage({ ...env, type, x: "0", y: 0 })).toBeNull();
+      expect(parseMessage({ ...env, type, x: Number.NaN, y: 0 })).toBeNull();
+      expect(parseMessage({ ...env, type, x: 0, y: Number.POSITIVE_INFINITY })).toBeNull();
+    }
+    // Unbekannte Felder werden entfernt.
+    expect(parseMessage({ ...env, type: "ek:git-get-scroll", x: 1 })).toEqual({ ...env, type: "ek:git-get-scroll" });
   });
 });

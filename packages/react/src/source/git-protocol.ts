@@ -1,8 +1,10 @@
 import type {
+  EkGitGetScrollMessage,
   EkGitHelloMessage,
   EkGitImageSetMessage,
   EkGitMarkUnresolvableMessage,
   EkGitRevertMessage,
+  EkGitSetScrollMessage,
   EkMessage,
 } from "@editkraft/schema";
 import { GIT_PROTOCOL_CHANNEL, GIT_PROTOCOL_VERSION, hasGitEnvelope } from "./git-hello";
@@ -20,12 +22,22 @@ export type GitStudioMessage =
   | EkGitHelloMessage
   | EkGitImageSetMessage
   | EkGitRevertMessage
-  | EkGitMarkUnresolvableMessage;
+  | EkGitMarkUnresolvableMessage
+  | EkGitGetScrollMessage
+  | EkGitSetScrollMessage;
 
 /** Site → Studio. */
 export type GitSiteMessage = Extract<
   EkMessage,
-  { type: "ek:git-ready" | "ek:git-navigated" | "ek:git-text-edit" | "ek:git-rich-edit" | "ek:git-image-pick" }
+  {
+    type:
+      | "ek:git-ready"
+      | "ek:git-navigated"
+      | "ek:git-text-edit"
+      | "ek:git-rich-edit"
+      | "ek:git-image-pick"
+      | "ek:git-scroll";
+  }
 >;
 
 const MAX_EDIT_IDS = 200;
@@ -62,6 +74,15 @@ export function parseGitStudioMessage(data: unknown): GitStudioMessage | null {
         ids.push(id);
       }
       return { ...envelope, type: "ek:git-mark-unresolvable", editIds: ids, reason };
+    }
+    case "ek:git-get-scroll":
+      return { ...envelope, type: "ek:git-get-scroll" };
+    case "ek:git-set-scroll": {
+      const { x, y } = data;
+      // Wie `z.number().finite()`: kein NaN, kein ±Infinity, keine Zahl-Strings.
+      if (typeof x !== "number" || typeof y !== "number") return null;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      return { ...envelope, type: "ek:git-set-scroll", x, y };
     }
     default:
       return null;

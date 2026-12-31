@@ -352,4 +352,14 @@ describe("ek:git-rich-edit", () => {
     }
     expect(parseMessage({ ...env, ...edit, occurrence: { index: 0, total: 0 } })).toBeNull();
   });
+
+  it("formattingChanged ist optional und ein Boolean", () => {
+    for (const formattingChanged of [true, false]) {
+      const message = createMessage("ek:git-rich-edit", { ...edit, formattingChanged });
+      expect(parseMessage(message)).toEqual(message);
+    }
+    const env = { channel: "editkraft", v: 1, type: "ek:git-rich-edit" };
+    expect(parseMessage({ ...env, ...edit, formattingChanged: "no" })).toBeNull();
+    expect(parseMessage({ ...env, ...edit, formattingChanged: null })).toBeNull();
+  });
 });

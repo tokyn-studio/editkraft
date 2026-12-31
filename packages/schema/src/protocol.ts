@@ -120,9 +120,9 @@ export type EkGlobalUpdateMessage = z.infer<typeof ekGlobalUpdateMessage>;
 // das Studio committet sie auf einen Draft-Branch.
 //
 //   site → studio: ek:git-ready, ek:git-navigated, ek:git-text-edit, ek:git-rich-edit,
-//                  ek:git-image-pick
+//                  ek:git-image-pick, ek:git-scroll
 //   studio → site: ek:git-hello (Handshake), ek:git-image-set, ek:git-revert,
-//                  ek:git-mark-unresolvable
+//                  ek:git-mark-unresolvable, ek:git-get-scroll, ek:git-set-scroll
 
 /** Studio → Site: Handshake. Die Site antwortet mit `ek:git-ready`. */
 export const ekGitHelloMessage = z.object({
@@ -199,7 +199,14 @@ export type EkGitTextEditMessage = z.infer<typeof ekGitTextEditMessage>;
  *  - `occurrence`: Position unter allen `data-ek-rich`-Elementen der Seite mit
  *    demselben ORIGINAL-`innerHTML`.
  *  - `context`: Originaltext (max. 80 Zeichen) des vorherigen / nächsten
- *    annotierten "simple text"-Elements; `null` am Seitenanfang/-ende. */
+ *    annotierten "simple text"-Elements; `null` am Seitenanfang/-ende.
+ *  - `formattingChanged` (optional, ältere Bridges senden es nicht): `false`, wenn
+ *    sich das kanonische neue Markup vom kanonischen alten NUR im Wortlaut
+ *    unterscheidet – gleiche Tags in gleicher Reihenfolge, gleiche `href`s, Text an
+ *    denselben Stellen. `true`, sobald Tags, Link-Ziele oder die Lage von Text
+ *    relativ zu den Tags abweichen. So erkennt das Studio reine Textänderungen,
+ *    ohne das Markup selbst zu vergleichen (z. B. wenn die Site einen reinen
+ *    String erst beim Rendern in `<p>` verpackt). */
 export const ekGitRichEditMessage = z.object({
   ...base,
   type: z.literal("ek:git-rich-edit"),
@@ -223,6 +230,7 @@ export const ekGitRichEditMessage = z.object({
       after: z.string().nullable(),
     })
     .optional(),
+  formattingChanged: z.boolean().optional(),
 });
 export type EkGitRichEditMessage = z.infer<typeof ekGitRichEditMessage>;
 
@@ -270,6 +278,34 @@ export const ekGitMarkUnresolvableMessage = z.object({
 });
 export type EkGitMarkUnresolvableMessage = z.infer<typeof ekGitMarkUnresolvableMessage>;
 
+/** Studio → Site: aktuelle Scroll-Position erfragen (vor einem Preview-Reload).
+ *  Die Site antwortet mit `ek:git-scroll`. */
+export const ekGitGetScrollMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-get-scroll"),
+});
+export type EkGitGetScrollMessage = z.infer<typeof ekGitGetScrollMessage>;
+
+/** Site → Studio: Scroll-Position des Dokuments in CSS-Pixeln (`window.scrollX/Y`). */
+export const ekGitScrollMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-scroll"),
+  x: z.number().finite(),
+  y: z.number().finite(),
+});
+export type EkGitScrollMessage = z.infer<typeof ekGitScrollMessage>;
+
+/** Studio → Site: Scroll-Position setzen (nach einem Preview-Reload). Die Bridge
+ *  begrenzt auf die Dokumentgröße, scrollt ohne Animation und wiederholt das
+ *  Setzen in den nächsten zwei Animation-Frames (Layout kann noch wachsen). */
+export const ekGitSetScrollMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-set-scroll"),
+  x: z.number().finite(),
+  y: z.number().finite(),
+});
+export type EkGitSetScrollMessage = z.infer<typeof ekGitSetScrollMessage>;
+
 export const ekMessage = z.discriminatedUnion("type", [
   ekReadyMessage,
   ekSelectMessage,
@@ -288,6 +324,9 @@ export const ekMessage = z.discriminatedUnion("type", [
   ekGitImageSetMessage,
   ekGitRevertMessage,
   ekGitMarkUnresolvableMessage,
+  ekGitGetScrollMessage,
+  ekGitScrollMessage,
+  ekGitSetScrollMessage,
 ]);
 
 export type EkReadyMessage = z.infer<typeof ekReadyMessage>;
