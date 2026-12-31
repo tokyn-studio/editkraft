@@ -42,6 +42,8 @@ const SESSION_KEY = GIT_SESSION_KEY;
 // der Wert ist der gemeldete Grund.
 const UNRESOLVABLE_ATTR = "data-ek-git-unresolvable";
 const ACCENT = "#2563eb";
+const UNREADABLE_NOTICE = "Couldn't read this text. Please try again.";
+const NOTICE_MS = 5000;
 
 // Elemente, in denen ein Klick eine eigene Aktion auslöst (Navigation, Submit …).
 const INTERACTIVE = "a[href],button,summary,label,[role='button'],[role='link']";
@@ -64,7 +66,16 @@ type SavedNode = { node: ChildNode; data: string | null };
 
 /** Laufender Text-Edit. `host` ist das contenteditable-Element: `el` selbst oder
  *  – bei dekorativen Kindern – der temporäre Wrapper um dessen Text. */
-type TextEditing = { el: HTMLElement; host: HTMLElement; nodes: SavedNode[]; oldText: string };
+type TextEditing = {
+  el: HTMLElement;
+  host: HTMLElement;
+  nodes: SavedNode[];
+  oldText: string;
+  /** Text vor dem Edit mit dem Leerraum, wie er im DOM stand (Plausibilitätsprüfung). */
+  rawOld: string;
+  /** Hatte das Element schon einen `<br>`? Nur dann sind Umbrüche erlaubt. */
+  multiline: boolean;
+};
 
 type EditRecord =
   | { kind: "text"; el: HTMLElement; nodes: SavedNode[]; original: string }
@@ -140,21 +151,30 @@ function isTextContent(node: Node): boolean {
   return node.nodeType === Node.ELEMENT_NODE && (node as Element).tagName === "BR";
 }
 
-/** Gerenderter Text eines Elements: `<br>` und Block-Grenzen zählen als Leerraum,
- *  Whitespace wird zu einzelnen Leerzeichen zusammengezogen (innerText gibt es in
- *  jsdom nicht, und der Vergleich im Studio läuft ohnehin whitespace-normalisiert).
- *  Inline-Elemente (auch `inline-block`) fügen KEINEN Leerraum ein: sonst würde aus
- *  pro Buchstabe verpackten `<span>`s "H a l l o". Icons (`<svg>`, `aria-hidden`)
- *  tragen nichts bei – ihr Inhalt steht nicht als Text im Quelltext. */
-function renderedText(el: Node): string {
+/**
+ * Text eines Elements, abgeleitet NUR aus der DOM-Struktur – nie `innerText`
+ * (das hängt am Layout: pro Buchstabe verpackte Block-/Flex-Kinder ergäben eine
+ * Zeile je Zeichen). Es zählen Textknoten, `<br>` (Umbruch) und Block-Elemente
+ * (Umbruch davor/danach). Ein Element trennt nur, wenn es vom TAG her ein Block
+ * ist (`<div>`, `<p>` … – so verpackt der Browser Zeilen) und nicht per CSS inline
+ * fließt; `<span>`, `<b>`, `<font>` … trennen nie, auch nicht als Flex-/Grid-Kind
+ * (dessen `display` der Browser zu `block` umrechnet) oder mit `display:block`.
+ * Icons (`<svg>`, `aria-hidden`) tragen nichts bei – ihr Inhalt steht nicht als
+ * Text im Quelltext.
+ *
+ * Roh, also mit dem Leerraum, wie er im DOM steht: Grundlage der
+ * Plausibilitätsprüfung (`textAnomaly`). Gemeldet wird `collapseText(…)`.
+ */
+function rawText(el: Node): string {
   let out = "";
   const visit = (node: Node) => {
     if (node.nodeType === Node.TEXT_NODE) out += (node as Text).data;
     else if (node.nodeType === Node.ELEMENT_NODE) {
-      if ((node as Element).tagName === "BR") out += " ";
-      else if (hidesText(node as Element)) return;
+      const child = node as Element;
+      if (child.tagName === "BR") out += "\n";
+      else if (hidesText(child)) return;
       else {
-        const sep = breaksText(node as Element) ? " " : "";
+        const sep = BLOCK_TAGS.has(child.tagName) && breaksText(child) ? "\n" : "";
         out += sep;
         node.childNodes.forEach(visit);
         out += sep;
@@ -162,55 +182,175 @@ function renderedText(el: Node): string {
     }
   };
   el.childNodes.forEach(visit);
-  return out.replace(/\s+/g, " ").trim();
+  return out;
 }
 
-/** "Simple text": abgesehen von dekorativen Kindern nur Textknoten und `<br>`, mit
- *  sichtbarem Text. Dekorative Kinder dürfen nur VOR und/oder NACH dem Text stehen
- *  (`<a><svg/>Text</a>`, `<a>Weiter <span aria-hidden="true">→</span></a>`): der
- *  Text muss ein zusammenhängender Lauf sein, damit er als Ganzes editierbar ist. */
-function isSimpleText(el: HTMLElement): boolean {
-  if (NON_TEXT_TAGS.has(el.tagName)) return false;
-  let hasText = false;
-  // 0 = vor dem Text, 1 = im Text, 2 = dekoratives Kind nach dem Text gesehen
-  let phase = 0;
-  for (const child of Array.from(el.childNodes)) {
-    if (isTextContent(child)) {
-      if (phase === 2) return false;
-      phase = 1;
-      if (child.nodeType === Node.TEXT_NODE) hasText = true;
-    } else if (child.nodeType === Node.ELEMENT_NODE) {
-      if (!isDecorative(child as Element)) return false;
-      if (phase === 1) phase = 2;
-    }
+/** Whitespace (auch Umbrüche, `&nbsp;`) zu einzelnen Leerzeichen, Ränder weg. */
+function collapseText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** Text eines Elements, wie er gemeldet und verglichen wird. ALTER und NEUER Text
+ *  eines Edits entstehen beide hier – dieselbe Funktion, dieselben Regeln. */
+function renderedText(el: Node): string {
+  return collapseText(rawText(el));
+}
+
+// Dieselben Schwellen wie die Prüfung im Studio (`text-sanity.ts`).
+const MAX_NEWLINE_RUN = 2;
+const MAX_WHITESPACE_RATIO = 0.8;
+const MIN_VISIBLE_FOR_RATIO = 8;
+// Ab so vielen Zeichen gilt "jedes Zeichen einzeln" als zerlegter Text.
+const MIN_SPACED_LETTERS = 3;
+
+/** Meiste Zeilenumbrüche in EINEM zusammenhängenden Leerraum-Block. */
+function newlineRun(raw: string): number {
+  let most = 0;
+  for (const block of raw.replace(/\r\n?/g, "\n").trim().match(/\s+/g) ?? []) {
+    const count = block.split("\n").length - 1;
+    if (count > most) most = count;
   }
-  return hasText;
+  return most;
+}
+
+function tooMuchWhitespace(text: string): boolean {
+  const whitespace = text.length - text.replace(/\s/g, "").length;
+  const visible = text.length - whitespace;
+  return visible >= MIN_VISIBLE_FOR_RATIO && whitespace > visible * MAX_WHITESPACE_RATIO;
+}
+
+/** "H e l l o": jedes sichtbare Zeichen durch Leerraum vom nächsten getrennt. */
+function isSpacedOut(text: string): boolean {
+  return text.replace(/\s/g, "").length >= MIN_SPACED_LETTERS && /^\S(?:\s\S)+$/.test(text);
 }
 
 /**
- * Hat `el` dekorative Kinder, wird sein Text in einen temporären `<span>`
- * verschoben (dieselben Knoten, kein Klon) und dieser zurückgegeben; sonst `null`
- * (dann wird `el` selbst editiert). `restore`/`unwrapText` stellen die ursprüngliche
- * DOM-Form wieder her.
+ * Letzte Prüfung, bevor ein Text-Edit gemeldet wird: bringt der neue Text eine
+ * Auffälligkeit mit, die der alte nicht hatte? Dann wurde das DOM während des
+ * Edits zerlegt (Animations-Bibliothek, Re-Render, Browser-Eigenheit) – der Text
+ * ist nicht verlässlich lesbar und wird NICHT gemeldet.
+ *  - mehr als zwei Zeilenumbrüche am Stück (roher Text),
+ *  - Leerraum-Anteil explodiert (gemeldeter Text),
+ *  - `foreign` (fremde Elemente im editierten Bereich) und jedes Zeichen einzeln.
  */
-function wrapText(el: HTMLElement): HTMLElement | null {
+export function textAnomaly(rawOld: string, rawNew: string, foreign = false): boolean {
+  if (newlineRun(rawNew) > MAX_NEWLINE_RUN && newlineRun(rawOld) <= MAX_NEWLINE_RUN) return true;
+  const oldText = collapseText(rawOld);
+  const newText = collapseText(rawNew);
+  if (tooMuchWhitespace(newText) && !tooMuchWhitespace(oldText)) return true;
+  return foreign && isSpacedOut(newText) && !isSpacedOut(oldText);
+}
+
+// Hüllen, wie Split-Text-Bibliotheken (GSAP SplitText, framer "stagger letters" …)
+// sie zur Laufzeit um Zeichen/Wörter legen.
+const WRAPPER_TAGS = new Set(["SPAN", "DIV"]);
+const WRAPPER_DEPTH = 3;
+
+/**
+ * Reine Hülle um ein Stück Text: `<span>`/`<div>`, das inline fließt, selbst keine
+ * Quelltext-Position trägt (im Quelltext geschriebene `<span>`s mit Text sind
+ * annotiert – diese hier entstehen zur Laufzeit) und nur Text oder weitere solche
+ * Hüllen enthält. Zeilen-Hüllen (Block) zählen NICHT: wo sie umbrechen, bestimmt
+ * das Layout, nicht der Quelltext.
+ */
+function isBareWrapper(el: Element, depth = 0): boolean {
+  if (!WRAPPER_TAGS.has(el.tagName) || depth >= WRAPPER_DEPTH) return false;
+  if (hidesText(el) || breaksText(el)) return false;
+  if (el.hasAttribute(LOC_ATTR) || el.hasAttribute(RICH_ATTR) || el.hasAttribute(MIXED_ATTR)) return false;
+  if (el.hasAttribute(UI_ATTR) || el.hasAttribute(WRAP_ATTR)) return false;
+  if ((el.textContent ?? "") === "") return false; // leer = Icon/Platzhalter, keine Text-Hülle
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) continue;
+    if (child.nodeType !== Node.ELEMENT_NODE) return false;
+    if (!isBareWrapper(child as Element, depth + 1)) return false;
+  }
+  return true;
+}
+
+/** Der zusammenhängende Text-Lauf eines Elements: Kindknoten von `first` bis
+ *  `last` (jeweils einschließlich). `split` = der Text steckt (auch) in Hüllen. */
+type TextRun = { first: number; last: number; split: boolean };
+
+/**
+ * "Simple text": abgesehen von dekorativen Kindern nur Textknoten und `<br>`, mit
+ * sichtbarem Text. Dekorative Kinder dürfen nur VOR und/oder NACH dem Text stehen
+ * (`<a><svg/>Text</a>`, `<a>Weiter <span aria-hidden="true">→</span></a>`): der
+ * Text muss ein zusammenhängender Lauf sein, damit er als Ganzes editierbar ist.
+ *
+ * Ebenfalls editierbar: Text, den eine Bibliothek zur Laufzeit in reine Hüllen
+ * zerlegt hat (`<h1><span>H</span><span>i</span></h1>`, siehe `isBareWrapper`).
+ * Sein Text ist die Verkettung der Hüllen-Inhalte; editiert wird über einen
+ * temporären, flachen Textknoten (`prepareHost`). Alles andere mit
+ * Element-Kindern (Formatierung, Zeilen-Hüllen, annotierte Kinder) bleibt gesperrt.
+ */
+function textRun(el: HTMLElement): TextRun | null {
+  if (NON_TEXT_TAGS.has(el.tagName)) return null;
   const kids = Array.from(el.childNodes);
-  const decorated = kids.some(
-    (kid) => kid.nodeType === Node.ELEMENT_NODE && (kid as Element).tagName !== "BR" && isDecorative(kid as Element),
-  );
-  if (!decorated) return null;
+  const wrapper = (node: Node) => node.nodeType === Node.ELEMENT_NODE && isBareWrapper(node as Element);
+  const split = kids.some((kid) => wrapper(kid) && (kid.textContent ?? "").trim() !== "");
+  let hasText = false;
   let first = -1;
   let last = -1;
-  kids.forEach((kid, index) => {
-    if (!isTextContent(kid)) return;
-    if (first < 0) first = index;
-    last = index;
-  });
-  if (first < 0) return null;
+  // 0 = vor dem Text, 1 = im Text, 2 = dekoratives Kind nach dem Text gesehen
+  let phase = 0;
+  for (let index = 0; index < kids.length; index++) {
+    const child = kids[index]!;
+    // Im zerlegten Text gehören auch Hüllen um ein Leerzeichen zum Lauf.
+    const inWrapper = split && wrapper(child);
+    if (inWrapper || isTextContent(child)) {
+      if (phase === 2) return null;
+      phase = 1;
+      if (first < 0) first = index;
+      last = index;
+      if (child.nodeType === Node.TEXT_NODE || (inWrapper && (child.textContent ?? "").trim() !== "")) hasText = true;
+    } else if (child.nodeType === Node.ELEMENT_NODE) {
+      if (!isDecorative(child as Element)) return null;
+      if (phase === 1) phase = 2;
+    }
+  }
+  return hasText ? { first, last, split } : null;
+}
+
+function isSimpleText(el: HTMLElement): boolean {
+  return textRun(el) !== null;
+}
+
+/**
+ * Bereitet `el` zum Editieren vor und liefert das Element, das contenteditable
+ * wird (`el` selbst oder einen temporären Wrapper):
+ *  - Zerlegter Text (Hüllen pro Zeichen/Wort) wird durch EINEN Textknoten mit
+ *    demselben Text ersetzt – im Hüllen-Geflecht würde der Browser beim Tippen
+ *    beliebige Fragmente hinterlassen.
+ *  - Hat `el` dekorative Kinder (Icon), wandert der Text in einen temporären
+ *    `<span>`: nur er wird editierbar, das Icon bleibt unantastbar.
+ * Die Originalknoten hält `snapshot` fest; `restore` stellt sie wieder her.
+ */
+function prepareHost(el: HTMLElement): HTMLElement {
+  const run = textRun(el);
+  if (!run) return el;
+  const kids = Array.from(el.childNodes);
+  let content: ChildNode[] = kids.slice(run.first, run.last + 1);
+  if (run.split) {
+    // `&nbsp;` setzen Split-Bibliotheken für Leerzeichen ein – zurück zu Leerzeichen.
+    const holder = document.createElement("span");
+    const anchor = content[0]!;
+    el.insertBefore(holder, anchor);
+    holder.append(...content);
+    const flat = document.createTextNode(collapseText(rawText(holder)));
+    holder.replaceWith(flat);
+    content = [flat];
+  }
+  const decorated = kids.some(
+    (kid, index) =>
+      (index < run.first || index > run.last) &&
+      kid.nodeType === Node.ELEMENT_NODE &&
+      isDecorative(kid as Element),
+  );
+  if (!decorated) return el;
   const wrap = document.createElement("span");
   wrap.setAttribute(WRAP_ATTR, "");
-  el.insertBefore(wrap, kids[first]!);
-  wrap.append(...kids.slice(first, last + 1));
+  el.insertBefore(wrap, content[0]!);
+  wrap.append(...content);
   return wrap;
 }
 
@@ -218,6 +358,26 @@ function wrapText(el: HTMLElement): HTMLElement | null {
 function unwrapText(el: HTMLElement, wrap: HTMLElement): void {
   if (wrap.parentNode === el) wrap.replaceWith(...Array.from(wrap.childNodes));
   else wrap.remove();
+}
+
+/** Der Text-Lauf nach einem Edit: alles zwischen den dekorativen Rand-Kindern. */
+function editedRun(el: HTMLElement): ChildNode[] {
+  const kids = Array.from(el.childNodes);
+  const outside = (node: ChildNode) =>
+    node.nodeType === Node.ELEMENT_NODE
+      ? (node as Element).tagName !== "BR" && isDecorative(node as Element)
+      : node.nodeType !== Node.TEXT_NODE || (node as Text).data.trim() === "";
+  let first = 0;
+  let last = kids.length - 1;
+  while (first <= last && outside(kids[first]!)) first++;
+  while (last >= first && outside(kids[last]!)) last--;
+  return kids.slice(first, last + 1);
+}
+
+/** Hat der Browser (oder fremder Code) Elemente im editierten Text hinterlassen?
+ *  Erwartet sind dort nur Textknoten und `<br>`. */
+function hasForeignElements(nodes: ChildNode[]): boolean {
+  return nodes.some((node) => node.nodeType === Node.ELEMENT_NODE && (node as Element).tagName !== "BR");
 }
 
 /**
@@ -687,6 +847,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   let pill: HTMLButtonElement | null = null;
   let pillTarget: Hit | null = null;
   let pillTimer: ReturnType<typeof setTimeout> | null = null;
+  let notice: HTMLElement | null = null;
+  let noticeTimer: ReturnType<typeof setTimeout> | null = null;
   let stopWatching: (() => void) | null = null;
   // Vom Studio als nicht auflösbar gemeldet. Zusätzlich zum Element selbst merken
   // wir Position + Originalinhalt: rendert React das Element neu (Routenwechsel
@@ -856,19 +1018,42 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
 
   const onScroll = () => {
     hidePill();
+    hideNotice();
     if (rich) toolbar?.place(rich.el);
   };
 
   // --- Text-Edit -------------------------------------------------------------
 
+  const hideNotice = () => {
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = null;
+    if (notice) notice.style.display = "none";
+  };
+
+  /** Kurzer Hinweis am Element (kein Dialog): verschwindet von selbst. */
+  const showNotice = (el: HTMLElement, text: string) => {
+    if (!notice) return;
+    hideNotice();
+    raiseLayer();
+    const rect = el.getBoundingClientRect();
+    notice.textContent = text;
+    notice.style.display = "block";
+    const above = rect.top >= 28;
+    notice.style.top = `${above ? rect.top - 28 : Math.max(0, rect.bottom + 4)}px`;
+    notice.style.left = `${Math.max(0, rect.left)}px`;
+    noticeTimer = setTimeout(hideNotice, NOTICE_MS);
+  };
+
   const finishEdit = (commit: boolean) => {
     const current = editing;
     if (!current) return;
     editing = null; // zuerst: blur() unten feuert sonst rekursiv
-    const { el, host, nodes, oldText, occurrence, context } = current;
+    const { el, host, nodes, oldText, rawOld, occurrence, context } = current;
     host.removeEventListener("keydown", onEditKeyDown);
     host.removeEventListener("blur", onEditBlur);
     host.removeEventListener("paste", onEditPaste);
+    host.removeEventListener("beforeinput", onEditBeforeInput);
+    host.removeEventListener("drop", onEditDrop);
     host.removeAttribute("contenteditable");
     host.removeAttribute(EDITING_ATTR);
     if (host !== el) {
@@ -877,10 +1062,26 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       if (document.activeElement === host) host.blur();
       unwrapText(el, host);
     }
-    const newText = renderedText(el);
+    // Derselbe Weg wie beim alten Text (startEdit): Struktur des DOM, nie innerText.
+    const rawNew = rawText(el);
+    const newText = collapseText(rawNew);
+    const run = editedRun(el);
+    const foreign = hasForeignElements(run);
     if (!commit || newText === oldText) {
       restore(el, nodes);
+    } else if (textAnomaly(rawOld, rawNew, foreign)) {
+      // Das DOM wurde während des Edits zerlegt – lieber nichts melden als
+      // einen falsch gelesenen Text in den Quelltext schreiben lassen.
+      restore(el, nodes);
+      showNotice(el, UNREADABLE_NOTICE);
     } else {
+      // Fremde Elemente (z. B. `<div>`-Zeilen des Browsers) nicht stehen lassen:
+      // angezeigt wird genau der gemeldete Text.
+      if (foreign) {
+        const flat = document.createTextNode(newText);
+        run[0]!.replaceWith(flat);
+        for (const node of run.slice(1)) node.remove();
+      }
       const editId = newEditId();
       edits.set(editId, { kind: "text", el, nodes, original: oldText });
       // Erster Edit dieses Elements: oldText ist der Text aus dem Quelltext.
@@ -901,6 +1102,12 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     if (document.activeElement === el) el.blur();
   };
 
+  /** Fügt Text an der Cursorposition ein – Umbrüche/Tabs als Leerzeichen. */
+  const insertPlain = (text: string) => {
+    const flat = text.replace(/\s+/g, " ");
+    if (flat !== "") exec("insertText", flat);
+  };
+
   function onEditKeyDown(event: KeyboardEvent) {
     // IME (japanisch, chinesisch, koreanisch …): Enter/Escape gehören der laufenden
     // Komposition (Kandidat bestätigen/verwerfen), nicht dem Edit.
@@ -911,6 +1118,9 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       finishEdit(true);
+    } else if (event.key === "Enter" && !editing?.multiline) {
+      // Einzeiliger Text (kein `<br>` im Original): kein Umbruch, auch nicht per Shift.
+      event.preventDefault();
     } else if (event.key === "Escape") {
       event.preventDefault();
       finishEdit(false);
@@ -923,12 +1133,44 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     finishEdit(true);
   }
 
-  // Fallback für Browser ohne contenteditable="plaintext-only": nur Text einfügen.
+  // Einfügen ist immer reiner, einzeiliger Text (auch mit "plaintext-only": dort
+  // kämen Umbrüche der Zwischenablage als Zeilen im Element an).
   function onEditPaste(event: ClipboardEvent) {
     const text = event.clipboardData?.getData("text/plain");
     if (text === undefined) return;
     event.preventDefault();
-    document.execCommand?.("insertText", false, text.replace(/\s+/g, " "));
+    insertPlain(text);
+  }
+
+  function onEditDrop(event: DragEvent) {
+    event.preventDefault();
+  }
+
+  /**
+   * Fängt ab, was an Tastatur und Paste-Handler vorbei Umbrüche einfügt: Enter
+   * virtueller Tastaturen (kein brauchbares keydown), IME, Diktat, Autokorrektur,
+   * Automatisierung. Sonst legt der Browser je Zeile ein `<div>` an bzw. schreibt
+   * Umbrüche in den Text.
+   */
+  function onEditBeforeInput(event: InputEvent) {
+    const type = event.inputType;
+    if (type === "insertParagraph" || type === "insertLineBreak") {
+      // Mehrzeilige Elemente dürfen den Umbruch behalten (keydown regelt Shift+Enter).
+      if (type === "insertParagraph" || !editing?.multiline) event.preventDefault();
+      return;
+    }
+    if (event.isComposing || !type.startsWith("insert")) return;
+    let text: string | null = event.data;
+    if (text === null) {
+      try {
+        text = event.dataTransfer?.getData("text/plain") ?? null;
+      } catch {
+        text = null;
+      }
+    }
+    if (text === null || !/[\r\n\t]/.test(text)) return;
+    event.preventDefault();
+    insertPlain(text);
   }
 
   const startEdit = (el: HTMLElement) => {
@@ -936,15 +1178,20 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     if (rich) finishRich(true);
     setHover(null);
     hidePill();
-    const oldText = renderedText(el);
+    hideNotice();
+    // Alter Text: aus der DOM-Struktur, bevor irgendetwas umgebaut wird.
+    const rawOld = rawText(el);
+    const oldText = collapseText(rawOld);
+    const multiline = el.querySelector("br") !== null;
     // Position/Nachbarn jetzt bestimmen – nach dem Tippen stimmt der Text nicht mehr.
     // Wurde das Element schon einmal geändert, zählt für die Position sein Original.
     const position = disambiguate(el, originals.get(el) ?? oldText, originals);
     // Erst den Stand festhalten (Originalknoten in Originalreihenfolge), dann ggf.
-    // den Text neben einem Icon in den temporären Wrapper verschieben.
+    // zerlegten Text flach machen und den Text neben einem Icon in den temporären
+    // Wrapper verschieben.
     const nodes = snapshot(el);
-    const host = wrapText(el) ?? el;
-    editing = { el, host, nodes, oldText, ...position };
+    const host = prepareHost(el);
+    editing = { el, host, nodes, oldText, rawOld, multiline, ...position };
     host.setAttribute("contenteditable", "plaintext-only");
     // Ältere Browser kennen "plaintext-only" nicht → normales contenteditable.
     if (host.isContentEditable === false) host.setAttribute("contenteditable", "true");
@@ -952,6 +1199,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     host.addEventListener("keydown", onEditKeyDown);
     host.addEventListener("blur", onEditBlur);
     host.addEventListener("paste", onEditPaste);
+    host.addEventListener("beforeinput", onEditBeforeInput);
+    host.addEventListener("drop", onEditDrop);
     host.focus();
 
     // Gesamten Inhalt markieren: Tippen ersetzt den Text, statt ihn an der
@@ -1382,6 +1631,13 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
         `border-radius:4px 4px 0 0;background:${ACCENT};color:#fff;font:500 12px/20px system-ui,sans-serif;` +
         `cursor:pointer;white-space:nowrap`;
       layer.appendChild(pill);
+      notice = document.createElement("div");
+      notice.setAttribute(UI_ATTR, "");
+      notice.setAttribute("role", "status");
+      notice.style.cssText =
+        `display:none;position:fixed;z-index:${TOP_Z};margin:0;padding:2px 8px;border-radius:4px;` +
+        `background:#111827;color:#fff;font:500 12px/20px system-ui,sans-serif;white-space:nowrap;pointer-events:none`;
+      layer.appendChild(notice);
       toolbar = createRichToolbar(layer, {
         command: richCommand,
         done: () => finishRich(true),
@@ -1606,6 +1862,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       document.removeEventListener("mouseover", onMouseOver, true);
       window.removeEventListener("scroll", onScroll, true);
       if (pillTimer) clearTimeout(pillTimer);
+      if (noticeTimer) clearTimeout(noticeTimer);
       cancelScroll();
       try {
         stopWatching?.();
@@ -1619,6 +1876,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
         .forEach((el) => el.removeAttribute(UNRESOLVABLE_ATTR));
       styleEl?.remove();
       pill?.remove();
+      notice?.remove();
       layer?.remove();
       layer = null;
       studioOrigin = null;

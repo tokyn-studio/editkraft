@@ -351,7 +351,7 @@ describe("EditkraftSourceBridge", () => {
     embed();
     const { container, unmount } = render(<Page />);
     fromStudio(createMessage("ek:git-hello", {}));
-    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(4);
+    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(5);
     const h1 = container.querySelector("h1")!;
     unmount();
     expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(0);
@@ -442,8 +442,8 @@ describe("EditkraftSourceBridge", () => {
     // Das Studio wiederholt sein Hello, bis ein Ready ankommt – und oft darüber hinaus.
     for (let i = 0; i < 5; i++) fromStudio(createMessage("ek:git-hello", {}));
     expect(sent("ek:git-ready")).toHaveLength(1);
-    // Nur ein Listener-Satz / eine UI aktiv (Style, Container, Pill, Toolbar).
-    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(4);
+    // Nur ein Listener-Satz / eine UI aktiv (Style, Container, Pill, Hinweis, Toolbar).
+    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(5);
   });
 
   it("Reload: aktiviert still aus dem sessionStorage und beantwortet genau das erste Hello", () => {
@@ -501,7 +501,7 @@ describe("EditkraftSourceBridge", () => {
     );
     fromStudio(createMessage("ek:git-hello", {}));
     expect(sent("ek:git-ready")).toHaveLength(1);
-    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(4);
+    expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(5);
     const h1 = container.querySelector("h1")!;
     fireEvent.click(h1);
     h1.textContent = "Once";
