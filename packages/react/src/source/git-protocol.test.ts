@@ -23,6 +23,7 @@ const STUDIO_TYPES = [
   "ek:git-mark-unresolvable",
   "ek:git-get-scroll",
   "ek:git-set-scroll",
+  "ek:git-structure",
 ];
 const env = { channel: "editkraft", v: 1 };
 const long = (n: number) => "x".repeat(n);
@@ -45,6 +46,8 @@ const fixtures: unknown[] = [
   { ...env, type: "ek:git-set-scroll", x: 0, y: 0 },
   { ...env, type: "ek:git-set-scroll", x: 12.5, y: 4800, smooth: true },
   { ...env, type: "ek:git-set-scroll", x: -20, y: 1e9 },
+  { ...env, type: "ek:git-structure", enabled: true },
+  { ...env, type: "ek:git-structure", enabled: false, extra: "wird entfernt" },
   // --- Umschlag
   null,
   undefined,
@@ -93,6 +96,9 @@ const fixtures: unknown[] = [
   { ...env, type: "ek:git-set-scroll", x: 0, y: Number.POSITIVE_INFINITY },
   { ...env, type: "ek:git-set-scroll", x: Number.NEGATIVE_INFINITY, y: 0 },
   { ...env, type: "ek:git-set-scroll", x: [1], y: 0 },
+  { ...env, type: "ek:git-structure" },
+  { ...env, type: "ek:git-structure", enabled: "true" },
+  { ...env, type: "ek:git-structure", enabled: 1 },
   // Gegenrichtung: die Site SENDET ek:git-scroll, sie empfängt es nicht.
   { ...env, type: "ek:git-scroll", x: 1, y: 2 },
   { ...env, type: "ek:git-key", key: "Escape" },
@@ -126,6 +132,8 @@ describe("Git-Protokoll: handgeschriebene Guards ≙ Zod-Schemas", () => {
         "ek:git-image-pick",
         "ek:git-scroll",
         "ek:git-key",
+        "ek:git-list-op",
+        "ek:git-section-op",
       ].sort(),
     );
   });
@@ -193,6 +201,34 @@ describe("Git-Protokoll: handgeschriebene Guards ≙ Zod-Schemas", () => {
       ],
       ["ek:git-scroll", { x: 0, y: 1234.5 }],
       ["ek:git-key", { key: "Escape" }],
+      [
+        "ek:git-list-op",
+        {
+          editId: "s1",
+          listLoc: "src/Team.tsx:3:9",
+          listSrc: "team",
+          route: "/",
+          op: "move",
+          index: 1,
+          toIndex: 0,
+          itemFingerprint: { texts: ["Ada"], images: ["/a.jpg"] },
+          count: 3,
+          label: "Team",
+        },
+      ],
+      [
+        "ek:git-section-op",
+        {
+          editId: "s2",
+          sectionLoc: "app/page.tsx:4:6",
+          route: "/",
+          op: "hide",
+          count: 2,
+          sectionsKey: "1a2b3c4d",
+          files: ["components/Hero.tsx"],
+          label: "Hero",
+        },
+      ],
       ["ek:git-image-pick", { editId: "e3", loc: null, pathname: "/", src: "/a.png", alt: "" }],
     ] as const;
     for (const [type, payload] of cases) {

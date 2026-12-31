@@ -5,6 +5,7 @@ import type {
   EkGitMarkUnresolvableMessage,
   EkGitRevertMessage,
   EkGitSetScrollMessage,
+  EkGitStructureMessage,
   EkMessage,
 } from "@editkraft/schema";
 import { GIT_PROTOCOL_CHANNEL, GIT_PROTOCOL_VERSION, hasGitEnvelope } from "./git-hello";
@@ -24,7 +25,8 @@ export type GitStudioMessage =
   | EkGitRevertMessage
   | EkGitMarkUnresolvableMessage
   | EkGitGetScrollMessage
-  | EkGitSetScrollMessage;
+  | EkGitSetScrollMessage
+  | EkGitStructureMessage;
 
 /** Site → Studio. */
 export type GitSiteMessage = Extract<
@@ -37,7 +39,9 @@ export type GitSiteMessage = Extract<
       | "ek:git-rich-edit"
       | "ek:git-image-pick"
       | "ek:git-scroll"
-      | "ek:git-key";
+      | "ek:git-key"
+      | "ek:git-list-op"
+      | "ek:git-section-op";
   }
 >;
 
@@ -85,6 +89,9 @@ export function parseGitStudioMessage(data: unknown): GitStudioMessage | null {
       if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
       return { ...envelope, type: "ek:git-set-scroll", x, y };
     }
+    case "ek:git-structure":
+      if (typeof data.enabled !== "boolean") return null;
+      return { ...envelope, type: "ek:git-structure", enabled: data.enabled };
     default:
       return null;
   }

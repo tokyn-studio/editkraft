@@ -170,6 +170,61 @@ describe("Git-Modus-Messages", () => {
     }
   });
 
+  const listOp = {
+    editId: "s1",
+    listLoc: "src/components/Team.tsx:12:15",
+    listSrc: "team",
+    route: "/",
+    op: "move" as const,
+    index: 2,
+    toIndex: 0,
+    itemFingerprint: { texts: ["Ada Lovelace", "Engineer"], images: ["/team/ada.jpg"] },
+    count: 3,
+  };
+  const sectionOp = {
+    editId: "s2",
+    sectionLoc: "src/app/page.tsx:8:6",
+    route: "/",
+    op: "hide" as const,
+    count: 4,
+  };
+
+  it("ek:git-list-op und ek:git-section-op: gültige Formen", () => {
+    for (const msg of [
+      createMessage("ek:git-list-op", listOp),
+      createMessage("ek:git-list-op", { ...listOp, op: "add", toIndex: undefined, listSrc: undefined, label: "Team" }),
+      createMessage("ek:git-list-op", { ...listOp, itemFingerprint: { texts: [], images: [] } }),
+      createMessage("ek:git-section-op", sectionOp),
+      createMessage("ek:git-section-op", { ...sectionOp, op: "move", toIndex: 0, sectionsKey: "1a2b3c4d", files: ["src/Hero.tsx"], label: "Hero" }),
+      createMessage("ek:git-structure", { enabled: true }),
+    ]) {
+      expect(parseMessage(msg)).toEqual(JSON.parse(JSON.stringify(msg)));
+    }
+  });
+
+  it("ek:git-list-op und ek:git-section-op: Grenzen und Pflichtfelder", () => {
+    const list = createMessage("ek:git-list-op", listOp);
+    expect(parseMessage({ ...list, op: "sort" })).toBeNull();
+    expect(parseMessage({ ...list, index: -1 })).toBeNull();
+    expect(parseMessage({ ...list, index: 1.5 })).toBeNull();
+    expect(parseMessage({ ...list, count: 0 })).toBeNull();
+    expect(parseMessage({ ...list, editId: "" })).toBeNull();
+    expect(parseMessage({ ...list, listLoc: "" })).toBeNull();
+    expect(parseMessage({ ...list, listSrc: "x".repeat(81) })).toBeNull();
+    expect(parseMessage({ ...list, itemFingerprint: undefined })).toBeNull();
+    expect(parseMessage({ ...list, itemFingerprint: { texts: ["a"] } })).toBeNull();
+    expect(parseMessage({ ...list, itemFingerprint: { texts: Array(13).fill("a"), images: [] } })).toBeNull();
+    expect(parseMessage({ ...list, itemFingerprint: { texts: ["x".repeat(201)], images: [] } })).toBeNull();
+    const section = createMessage("ek:git-section-op", sectionOp);
+    expect(parseMessage({ ...section, op: "remove" })).toBeNull();
+    expect(parseMessage({ ...section, count: 0 })).toBeNull();
+    expect(parseMessage({ ...section, sectionLoc: undefined })).toBeNull();
+    expect(parseMessage({ ...section, toIndex: -1 })).toBeNull();
+    expect(parseMessage({ ...section, sectionsKey: "x".repeat(65) })).toBeNull();
+    expect(parseMessage({ ...section, files: Array(21).fill("a") })).toBeNull();
+    expect(parseMessage({ ...createMessage("ek:git-structure", { enabled: true }), enabled: "yes" })).toBeNull();
+  });
+
   it("loc darf null sein, aber nicht fehlen", () => {
     expect(parseMessage(createMessage("ek:git-text-edit", { ...edit, loc: null }))).not.toBeNull();
     const { loc: _loc, ...withoutLoc } = edit;

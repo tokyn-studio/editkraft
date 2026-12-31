@@ -120,9 +120,11 @@ export type EkGlobalUpdateMessage = z.infer<typeof ekGlobalUpdateMessage>;
 // das Studio committet sie auf einen Draft-Branch.
 //
 //   site → studio: ek:git-ready, ek:git-navigated, ek:git-text-edit, ek:git-rich-edit,
-//                  ek:git-image-pick, ek:git-scroll, ek:git-key
+//                  ek:git-image-pick, ek:git-scroll, ek:git-key,
+//                  ek:git-list-op, ek:git-section-op (Struktur: Listen und Sektionen)
 //   studio → site: ek:git-hello (Handshake), ek:git-image-set, ek:git-revert,
-//                  ek:git-mark-unresolvable, ek:git-get-scroll, ek:git-set-scroll
+//                  ek:git-mark-unresolvable, ek:git-get-scroll, ek:git-set-scroll,
+//                  ek:git-structure (Listen-/Sektions-Werkzeuge ein-/ausschalten)
 
 /** Studio → Site: Handshake. Die Site antwortet mit `ek:git-ready`. */
 export const ekGitHelloMessage = z.object({
@@ -257,7 +259,8 @@ export const ekGitImageSetMessage = z.object({
 });
 export type EkGitImageSetMessage = z.infer<typeof ekGitImageSetMessage>;
 
-/** Studio → Site: Edit lokal zurücknehmen (alter Text / alter formatierter Text / altes Bild). */
+/** Studio → Site: Edit lokal zurücknehmen (alter Text / alter formatierter Text / altes Bild /
+ *  Vorschau einer Listen- oder Sektions-Operation). */
 export const ekGitRevertMessage = z.object({
   ...base,
   type: z.literal("ek:git-revert"),
@@ -318,6 +321,104 @@ export const ekGitKeyMessage = z.object({
 });
 export type EkGitKeyMessage = z.infer<typeof ekGitKeyMessage>;
 
+// --- Git-Modus: Struktur (Listen und Sektionen) -------------------------------
+// Die Bridge zeigt Struktur-Änderungen nur als lokale Vorschau (Knoten
+// verschieben/klonen/ausblenden) und meldet sie; das Studio prüft im Quelltext,
+// ob die Änderung beweisbar sicher ist, und nimmt sie sonst per `ek:git-revert`
+// zurück. `editId` identifiziert die Vorschau für genau dieses Zurücknehmen.
+//
+// Struktur-Operationen DESSELBEN Containers (einer Liste bzw. der Sektionen einer
+// Seite) bauen aufeinander auf: jede zählt ihre Positionen auf dem Stand nach den
+// vorherigen. `ek:git-revert` einer Operation nimmt deshalb auch alle späteren
+// desselben Containers zurück – das Studio verwirft sie ebenso.
+
+/**
+ * Studio → Site: Werkzeuge für Listen und Sektionen ein- oder ausschalten.
+ * Standard ist AUS: die Bridge zeigt sie erst nach `enabled: true` (Antwort des
+ * Studios auf `ek:git-ready`, wenn die Site das Recht vergeben hat). Ein älteres
+ * Studio, das Struktur-Operationen nicht versteht, sendet die Nachricht nie.
+ */
+export const ekGitStructureMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-structure"),
+  enabled: z.boolean(),
+});
+export type EkGitStructureMessage = z.infer<typeof ekGitStructureMessage>;
+
+/** Was die Bridge von einem Listeneintrag sieht – zum Abgleich DOM-Index ↔ Array-Index. */
+export const ekGitItemFingerprint = z.object({
+  /** Bis zu 12 sichtbare Texte des Eintrags (Whitespace normalisiert, je ≤ 200 Zeichen). */
+  texts: z.array(z.string().max(200)).max(12),
+  /** `src` der Bilder des Eintrags (wie bei `ek:git-image-pick` zurückgeführt). */
+  images: z.array(z.string().max(2000)).max(12),
+});
+export type EkGitItemFingerprint = z.infer<typeof ekGitItemFingerprint>;
+
+/**
+ * Site → Studio: Eintrag einer datengetriebenen Liste (`items.map(…)`) verschoben,
+ * dupliziert, entfernt oder hinzugefügt.
+ *
+ *  - `listLoc`: `data-ek-list` = Position des `.map`-Aufrufs (`<pfad>:<zeile>:<spalte>`
+ *    des Bezeichners `map`).
+ *  - `listSrc`: `data-ek-list-src` = Text des gemappten Ausdrucks (`items`,
+ *    `content.faq`), falls er nur aus Bezeichnern/Punkten/Klammern besteht.
+ *  - `index`: nullbasierte Position des Eintrags VOR dieser Operation, gezählt
+ *    über die Einträge dieser Liste in DOM-Reihenfolge (inklusive aller noch
+ *    nicht gespeicherten Vorschau-Änderungen davor). Bei `add` der letzte
+ *    Eintrag (Vorlage); der neue steht danach am Ende.
+ *  - `toIndex`: nur `move` – Zielposition (nach dem Verschieben).
+ *  - `itemFingerprint`: Texte/Bilder des Eintrags an `index` (Originaltexte, nicht
+ *    lokal ungespeicherte Text-Edits).
+ *  - `count`: Anzahl der Einträge VOR der Operation.
+ *  - `label` (optional): nächste Überschrift, nur für die Anzeige.
+ */
+export const ekGitListOpMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-list-op"),
+  editId: z.string().min(1).max(200),
+  listLoc: z.string().min(1).max(500),
+  listSrc: z.string().max(80).optional(),
+  route: z.string().max(2000),
+  op: z.enum(["move", "duplicate", "remove", "add"]),
+  index: z.number().int().nonnegative().max(10_000),
+  toIndex: z.number().int().nonnegative().max(10_000).optional(),
+  itemFingerprint: ekGitItemFingerprint,
+  count: z.number().int().positive().max(10_000),
+  label: z.string().max(80).optional(),
+});
+export type EkGitListOpMessage = z.infer<typeof ekGitListOpMessage>;
+
+/**
+ * Site → Studio: Sektion der Seite (direktes Kind von `<main>` bzw. des Elements
+ * mit `data-ek-sections`) verschoben, ausgeblendet oder wieder eingeblendet.
+ *
+ *  - `sectionLoc`: Position des Sektions-Elements im Quelltext der Seite.
+ *  - `toIndex`: nur `move` – Zielposition unter den Sektionen.
+ *  - `count`: Anzahl der Sektionen des Containers.
+ *  - `sectionsKey` (optional): Prüfsumme über Tags und Positionen aller Sektionen
+ *    aus der Build-Annotation. Weicht sie vom Quelltext ab, ist die Vorschau
+ *    veraltet und das Studio lehnt ab.
+ *  - `files` (optional): Dateien, aus denen der sichtbare Inhalt der Sektion stammt
+ *    (Pfade der `data-ek-loc`-Werte darin). Eine Komponente trägt selbst keine
+ *    Position ins DOM; das Studio prüft hieran, dass das DOM-Element wirklich zur
+ *    Komponente an `sectionLoc` gehört.
+ *  - `label` (optional): nächste Überschrift, nur für die Anzeige.
+ */
+export const ekGitSectionOpMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-section-op"),
+  editId: z.string().min(1).max(200),
+  sectionLoc: z.string().min(1).max(500),
+  route: z.string().max(2000),
+  op: z.enum(["move", "hide", "show"]),
+  toIndex: z.number().int().nonnegative().max(1000).optional(),
+  count: z.number().int().positive().max(1000),
+  sectionsKey: z.string().max(64).optional(),
+  files: z.array(z.string().max(400)).max(20).optional(),
+  label: z.string().max(80).optional(),
+});
+export type EkGitSectionOpMessage = z.infer<typeof ekGitSectionOpMessage>;
+
 export const ekMessage = z.discriminatedUnion("type", [
   ekReadyMessage,
   ekSelectMessage,
@@ -340,6 +441,9 @@ export const ekMessage = z.discriminatedUnion("type", [
   ekGitScrollMessage,
   ekGitSetScrollMessage,
   ekGitKeyMessage,
+  ekGitListOpMessage,
+  ekGitSectionOpMessage,
+  ekGitStructureMessage,
 ]);
 
 export type EkReadyMessage = z.infer<typeof ekReadyMessage>;
