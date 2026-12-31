@@ -101,6 +101,16 @@ describe("Struktur: Freischaltung", () => {
 });
 
 describe("Struktur: Listen", () => {
+  it("benennt die Liste nach der letzten Überschrift davor", () => {
+    start();
+    const section = document.querySelector("ul")!.parentElement!;
+    section.insertAdjacentHTML("afterbegin", "<h2>Page title</h2>");
+    section.insertAdjacentHTML("beforeend", "<h2>Next topic</h2>");
+    over(item("Cyd"));
+    fireEvent.click(button("item-up"));
+    expect(sent("ek:git-list-op")[0].label).toBe("Our team");
+  });
+
   it("verschiebt, meldet eine schema-gültige Nachricht und nimmt zurück", () => {
     start();
     const before = document.querySelector("ul")!.innerHTML;

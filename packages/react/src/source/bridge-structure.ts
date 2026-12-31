@@ -323,13 +323,17 @@ export function createStructure(ctx: StructureContext): Structure {
 
   const listLabel = (el: HTMLElement): string | null => {
     const list = el.parentElement;
-    for (let at = list?.parentElement ?? null; at && at !== document.body; at = at.parentElement) {
+    for (let at = list?.parentElement ?? null; list && at && at !== document.body; at = at.parentElement) {
+      let label = "";
       for (const heading of Array.from(at.querySelectorAll("h1,h2,h3,h4,h5,h6"))) {
         // Überschriften IN den Einträgen benennen den Eintrag, nicht die Liste.
-        if (list?.contains(heading)) continue;
-        const value = ctx.renderedText(heading);
-        if (value) return clip(value, MAX_LABEL);
+        if (list.contains(heading)) continue;
+        // Die letzte VOR der Liste zählt; steht keine davor, die erste danach.
+        const isBefore = (heading.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+        if (label && !isBefore) break;
+        label = ctx.renderedText(heading) || label;
       }
+      if (label) return clip(label, MAX_LABEL);
     }
     return null;
   };
