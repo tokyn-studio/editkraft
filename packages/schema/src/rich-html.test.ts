@@ -42,7 +42,8 @@ describe("sanitizeRichHtml: akzeptiert kanonisches Allowlist-HTML unverändert",
     '<a href="/">home</a>',
     '<a href="#section">anchor</a>',
     '<p>A <a href="/x"><strong>bold link</strong></a></p>',
-    "Tom &amp; Jerry &lt;3 &gt; &nbsp;&euro;&#8364;&#x20AC; &quot;q&quot;",
+    "Tom &amp; Jerry &lt;3 &gt; &nbsp;&#8364;&#x20AC; &quot;q&quot; &apos;a&apos;",
+    "&#32;&#x1F642;&#1114109;",
     "Umlaute äöü ß – „Zitat“ 🙂",
   ])("%j", (html) => ok(html));
 });
@@ -190,6 +191,33 @@ describe("sanitizeRichHtml: lehnt alles außerhalb der Allowlist ab", () => {
     "&;",
     "&#;",
     "&#x;",
+    // Benannte Entities außerhalb der festen Liste – Browser wenden bei
+    // unbekannten Namen Legacy-Präfixe an (`&notanentity;` → "¬anentity;").
+    "&notanentity;",
+    "&euro;",
+    "&copy;",
+    "&Amp;",
+    "&NBSP;",
+    "&a;",
+    "<p>&notin;</p>",
+    // Numerische Referenzen auf Steuerzeichen, Surrogate, Nichtzeichen, > U+10FFFF.
+    "&#0;",
+    "&#x0;",
+    "&#9;",
+    "&#10;",
+    "&#31;",
+    "&#127;",
+    "&#128;",
+    "&#x9f;",
+    "&#xD800;",
+    "&#xDFFF;",
+    "&#xFFFE;",
+    "&#xFFFF;",
+    "&#x1FFFF;",
+    "&#xFDD0;",
+    "&#x110000;",
+    "&#1114112;",
+    "&#9999999;",
     "&amp",
     "<li>outside list</li>",
     "<ul>text</ul>",
@@ -277,6 +305,9 @@ describe("isSafeRichHref", () => {
       "", "javascript:alert(1)", "JaVaScRiPt:alert(1)", " https://a.de", "https://a.de ", "java\tscript:x",
       "data:text/html,x", "vbscript:x", "//a.de", "/\\a.de", "a.de", "https://a.de/\"x", "https://a.de/<x>",
       "https://a.de/\u00a0", "https://a.de/\u2028",
+      // Bidi-Steuerzeichen: drehen die Anzeige der URL um.
+      "/\u202ax", "/\u202bx", "/\u202cx", "/\u202dx", "/x\u202e", "/\u2066x", "/\u2067x", "/\u2068x", "/x\u2069",
+      "https://a.de/\u061c", "https://a.de/\u200e", "https://a.de/\u200f",
     ]) {
       expect(isSafeRichHref(href), JSON.stringify(href)).toBe(false);
     }

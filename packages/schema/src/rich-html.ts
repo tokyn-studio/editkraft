@@ -12,7 +12,9 @@
  *   kein Whitespace und kein `/` im Tag;
  * - einziges Attribut: `<a href="…">` (genau ein Leerzeichen, doppelte
  *   Anführungszeichen, `href` Pflicht);
- * - Text: `<` und `>` nur als Entity, `&` nur als wohlgeformte Entity;
+ * - Text: `<` und `>` nur als Entity, `&` nur als Zeichenreferenz aus einer
+ *   festen Liste (`&amp; &lt; &gt; &quot; &apos; &nbsp;`) oder numerisch auf ein
+ *   Nicht-Steuerzeichen;
  * - sauber verschachtelt und vollständig geschlossen.
  */
 
@@ -45,11 +47,13 @@ const BLOCK_TAGS = new Set<string>(["p", "ul", "ol"]);
 const LIST_TAGS = new Set<string>(["ul", "ol"]);
 const INLINE_TAGS = new Set<string>(["strong", "b", "em", "i", "u", "a", "span"]);
 
-// Steuerzeichen, jede Art Leerraum und unsichtbare Formatzeichen: in einer URL
-// haben sie nichts verloren und dienen sonst nur dem Verschleiern des Schemas.
+// Steuerzeichen, jede Art Leerraum und unsichtbare Formatzeichen – darunter die
+// Bidi-Steuerzeichen U+202A–202E, U+2066–2069 und U+061C, die die ANZEIGE einer
+// URL umdrehen: in einer URL haben sie nichts verloren und dienen sonst nur dem
+// Verschleiern des Schemas oder des Ziels.
 const HREF_FORBIDDEN =
   // eslint-disable-next-line no-control-regex
-  /[\u0000-\u0020\u007f-\u00a0\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u2064\u3000\ufeff"'`<>\\]/;
+  /[\u0000-\u0020\u007f-\u00a0\u061c\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u2064\u2066-\u2069\u3000\ufeff"'`<>\\]/;
 const HREF_ALLOWED = /^(?:https?:\/\/[^/?#]|mailto:[^/]|tel:[^/]|#|\/(?!\/))/i;
 
 /**
@@ -63,14 +67,39 @@ export function isSafeRichHref(href: string): boolean {
   return HREF_ALLOWED.test(href);
 }
 
-const ENTITY = /^&(?:[a-zA-Z][a-zA-Z0-9]{1,31}|#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6});/;
+// Benannte Entities: nur diese feste Liste. Alles andere wird abgelehnt – auch
+// "unbekannte" Namen wie `&notanentity;`, denn Browser wenden dort die
+// Legacy-Präfix-Entities an (`&not` → ¬) und zeigen anderen Text als geprüft.
+const NAMED_ENTITIES = new Set(["amp", "lt", "gt", "quot", "apos", "nbsp"]);
+const ENTITY = /^&(?:([a-zA-Z][a-zA-Z0-9]{0,31})|#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6}));/;
+
+/** Numerische Referenz: nur echte Zeichen – keine Steuerzeichen (C0/C1, DEL),
+ *  keine Surrogate, keine Nichtzeichen, nichts jenseits von U+10FFFF. Der
+ *  HTML-Parser würde solche Referenzen umdeuten (`&#0;` → U+FFFD, `&#128;` → €). */
+function isTextCodePoint(code: number): boolean {
+  if (!Number.isInteger(code) || code < 0x20 || code > 0x10ffff) return false;
+  if (code >= 0x7f && code <= 0x9f) return false;
+  if (code >= 0xd800 && code <= 0xdfff) return false;
+  if (code >= 0xfdd0 && code <= 0xfdef) return false;
+  return (code & 0xfffe) !== 0xfffe;
+}
+
+/** Beginnt `text` mit einer erlaubten Zeichenreferenz? */
+function isAllowedEntity(text: string): boolean {
+  const match = ENTITY.exec(text);
+  if (!match) return false;
+  if (match[1] !== undefined) return NAMED_ENTITIES.has(match[1]);
+  return isTextCodePoint(match[2] !== undefined ? Number.parseInt(match[2], 10) : Number.parseInt(match[3]!, 16));
+}
 
 /** Text zwischen zwei Tags: liefert einen Ablehnungsgrund oder null. */
 function checkText(text: string): string | null {
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
     if (ch === ">") return 'unescaped ">" in text';
-    if (ch === "&" && !ENTITY.test(text.slice(i, i + 40))) return 'unescaped "&" in text';
+    if (ch === "&" && !isAllowedEntity(text.slice(i, i + 40))) {
+      return 'unescaped "&" or disallowed character reference in text';
+    }
   }
   return null;
 }
