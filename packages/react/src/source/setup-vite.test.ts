@@ -160,6 +160,9 @@ export default defineConfig(async ({ mode }) => {
     ["kein Default-Export", `export const config = {};\n`, "vite.config.ts", "no-config-export"],
     ["CommonJS", `module.exports = { plugins: [] };\n`, "vite.config.js", "no-config-export"],
     [".cjs", `module.exports = { plugins: [] };\n`, "vite.config.cjs", "unsupported-file-type"],
+    ["let mit späterer Neuzuweisung", `import { defineConfig } from "vite";\nlet c = { plugins: [a()] };\nc = { plugins: [] };\nexport default defineConfig(c);\n`, "vite.config.ts", "unsupported-config-export"],
+    ["let ohne Neuzuweisung (nicht beweisbar konstant)", `import { defineConfig } from "vite";\nlet c = { plugins: [] };\nexport default c;\n`, "vite.config.ts", "unsupported-config-export"],
+    ["var", `import { defineConfig } from "vite";\nvar c = defineConfig({ plugins: [] });\nexport default c;\n`, "vite.config.ts", "unsupported-config-export"],
     ["mergeConfig", `import { mergeConfig } from "vite";\nimport base from "./base";\nexport default mergeConfig(base, { plugins: [] });\n`, "vite.config.ts", "unsupported-config-export"],
     ["mehrere returns", `import { defineConfig } from "vite";\nexport default defineConfig(({ mode }) => {\n  if (mode === "x") return { plugins: [] };\n  return { plugins: [] };\n});\n`, "vite.config.ts", "unsupported-config-export"],
     ["return einer lokalen Variable", `import { defineConfig } from "vite";\nexport default defineConfig(() => {\n  const c = { plugins: [] };\n  return c;\n});\n`, "vite.config.ts", "unsupported-config-export"],
@@ -217,7 +220,7 @@ createRoot(document.getElementById("root")!).render(
     parses(hydrate, "src/main.tsx");
   });
 
-  it("src/App.tsx (Lovable): letztes Kind des äußersten Providers", () => {
+  it("src/App.tsx (Lovable): der äußerste Provider wird umhüllt, nicht betreten", () => {
     const src = `import { Toaster } from "@/components/ui/toaster";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
@@ -239,12 +242,15 @@ const App = () => (
 export default App;
 `;
     const out = edited(entry(src, "src/App.tsx"));
-    expect(out).toContain(`    </BrowserRouter>\n    ${BRIDGE}\n  </QueryClientProvider>\n);`);
+    expect(out).toContain(
+      `const App = () => (\n  <>\n  <QueryClientProvider client={queryClient}>\n    <Toaster />`,
+    );
+    expect(out).toContain(`    </BrowserRouter>\n  </QueryClientProvider>\n  ${BRIDGE}\n  </>\n);`);
     expect(out.split("EditkraftSourceBridge").length - 1).toBe(2); // Import + ein Element
     parses(out, "src/App.tsx");
   });
 
-  it("Funktionskomponente mit Fragment, Host-Element und Context.Provider als Wurzel", () => {
+  it("Funktionskomponente: Fragment wird betreten; Host-Element und Context.Provider werden umhüllt", () => {
     const fragment = edited(
       entry(`export default function App() {\n  return (\n    <>\n      <Header />\n      <Main />\n    </>\n  );\n}\n`, "src/App.tsx"),
     );
@@ -252,13 +258,25 @@ export default App;
     parses(fragment, "src/App.tsx");
 
     const host = edited(entry(`function App() {\n  return <div className="app"><Main /></div>;\n}\n\nexport default App;\n`, "src/App.jsx"));
-    expect(host).toContain(`<div className="app"><Main />${BRIDGE}</div>;`);
+    expect(host).toContain(`return <><div className="app"><Main /></div>${BRIDGE}</>;`);
     parses(host, "src/App.jsx");
 
     const member = edited(
       entry(`export default function App() {\n\treturn (\n\t\t<Theme.Provider value="dark">\n\t\t\t<Main />\n\t\t</Theme.Provider>\n\t);\n}\n`, "src/App.tsx"),
     );
-    expect(member).toContain(`\t\t\t<Main />\n\t\t\t${BRIDGE}\n\t\t</Theme.Provider>`);
+    expect(member).toContain(
+      `\t\t<>\n\t\t<Theme.Provider value="dark">\n\t\t\t<Main />\n\t\t</Theme.Provider>\n\t\t${BRIDGE}\n\t\t</>`,
+    );
+
+    const named = edited(
+      entry(`import { Fragment } from "react";\nexport default function App() {\n  return (\n    <Fragment>\n      <Main />\n    </Fragment>\n  );\n}\n`, "src/App.tsx"),
+    );
+    expect(named).toContain(`      <Main />\n      ${BRIDGE}\n    </Fragment>`);
+    parses(named, "src/App.tsx");
+    const react = edited(
+      entry(`import React from "react";\nexport default () => <React.Fragment><Main /></React.Fragment>;\n`, "src/App.tsx"),
+    );
+    expect(react).toContain(`<React.Fragment><Main />${BRIDGE}</React.Fragment>`);
     parses(member, "src/App.tsx");
   });
 
@@ -284,6 +302,28 @@ export default function App() {
     </>
   );`);
     parses(out, "src/App.tsx");
+  });
+
+  it.each([
+    // Funktion als Kind: ein zweites Kind macht aus `children` ein Array → Laufzeitfehler.
+    ["render-prop provider", `createRoot(el).render(<AuthProvider>{(user) => <App user={user} />}</AuthProvider>);`],
+    // Children.only-Konsumenten (react-redux < 6, Radix Slot, …).
+    ["single-child provider", `ReactDOM.render(<Provider store={store}><App /></Provider>, el);`],
+    ["context provider", `createRoot(el).render(<Ctx.Provider value={1}><App /></Ctx.Provider>);`],
+    ["router", `createRoot(el).render(<BrowserRouter><App /></BrowserRouter>);`],
+    ["suspense", `createRoot(el).render(<Suspense fallback={null}><App /></Suspense>);`],
+    ["fremdes Fragment-Lookalike", `createRoot(el).render(<Foo.Fragment><App /></Foo.Fragment>);`],
+    // Host-Elemente mit eingeschränkten Kindern.
+    ["select", `export default function App() { return <select>{options}</select>; }`],
+    ["table", `export default function App() { return <table><tbody>{rows}</tbody></table>; }`],
+    ["textarea", `export default function App() { return <textarea>{value}</textarea>; }`],
+  ])("fügt kein Kind in %s ein, sondern umhüllt die Wurzel", (_label, code) => {
+    const src = code.startsWith("export default") ? `${code}\n` : `import App from "./App";\n${code}\n`;
+    const out = edited(entry(src, "src/main.tsx"));
+    const root = /<(?:AuthProvider|Provider|Ctx\.Provider|BrowserRouter|Suspense|Foo\.Fragment|select|table|textarea)[\s\S]*<\/(?:AuthProvider|Provider|Ctx\.Provider|BrowserRouter|Suspense|Foo\.Fragment|select|table|textarea)>/.exec(src)![0];
+    // Die Wurzel steht unverändert im Ergebnis, die Bridge direkt dahinter im Fragment.
+    expect(out).toContain(`<>${root}${BRIDGE}</>`);
+    parses(out, "src/main.tsx");
   });
 
   it("unbekannte Wrapper-Komponente als Wurzel wird nicht betreten, sondern umhüllt", () => {

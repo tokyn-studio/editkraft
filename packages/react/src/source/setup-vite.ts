@@ -114,7 +114,8 @@ function ownReturns(fn: Node): Node[] {
   return found;
 }
 
-/** Top-Level-Bindung `const name = <init>` bzw. `function name() {}` (auch exportiert). */
+/** Top-Level-Bindung `const name = <init>` bzw. `function name() {}` (auch exportiert).
+ *  `let`/`var` zählen nicht: sie können später neu zugewiesen werden. */
 function topLevelBinding(body: Node[], name: string): Node | null {
   const matches: Node[] = [];
   for (const statement of body) {
@@ -123,7 +124,9 @@ function topLevelBinding(body: Node[], name: string): Node | null {
         ? (statement.declaration as Node)
         : statement;
     if (node.type === "FunctionDeclaration" && (node.id as Node | null)?.name === name) matches.push(node);
-    if (node.type === "VariableDeclaration") {
+    // Nur `const`: bei `let c = {…}; c = {…}` wäre der Initialisierer nicht der
+    // Wert, der am Ende exportiert wird.
+    if (node.type === "VariableDeclaration" && node.kind === "const") {
       for (const decl of node.declarations as Node[]) {
         const id = decl.id as Node;
         if (id.type === "Identifier" && id.name === name && decl.init) matches.push(decl.init as Node);
@@ -322,27 +325,19 @@ function jsxName(node: Node): string {
   return "";
 }
 
-// Router-Wurzeln, die beliebige Kinder rendern. NICHT dabei: `Routes`/`Switch`
-// (akzeptieren nur `<Route>`-Kinder) – solche Wurzeln werden in ein Fragment gepackt.
-const CHILD_SAFE_COMPONENTS = new Set([
-  "StrictMode",
-  "Suspense",
-  "Fragment",
-  "BrowserRouter",
-  "HashRouter",
-  "MemoryRouter",
-  "Router",
-]);
+// Die einzigen Hüllen, die JEDES zusätzliche Kind garantiert unverändert
+// mitrendern. Bewusst NICHT dabei: Provider, Router und Host-Elemente – ein
+// `<AuthProvider>{(user) => …}</AuthProvider>` (Funktion als Kind), eine
+// Komponente mit `Children.only` oder ein `<select>`/`<table>` als Wurzel würden
+// an einem zweiten Kind zur Laufzeit scheitern. Solche Wurzeln werden in ein
+// Fragment gepackt.
+const SIBLING_SAFE_WRAPPERS = new Set(["Fragment", "React.Fragment", "StrictMode", "React.StrictMode"]);
 
-/** Rendert dieses Wurzel-Element seine Kinder unverändert mit (Fragment, Host-Element, Provider)? */
+/** Darf die Bridge letztes Kind dieser Wurzel werden (Fragment / StrictMode)? */
 function acceptsSibling(root: Node): boolean {
   if (root.type === "JSXFragment") return true;
   if (!root.closingElement) return false; // selbstschließend: <App />
-  const name = jsxName((root.openingElement as Node).name as Node);
-  if (name === "") return false;
-  if (/^[a-z]/.test(name) && !name.includes(".")) return true; // Host-Element
-  const last = name.split(".").at(-1)!;
-  return CHILD_SAFE_COMPONENTS.has(last) || last.endsWith("Provider");
+  return SIBLING_SAFE_WRAPPERS.has(jsxName((root.openingElement as Node).name as Node));
 }
 
 function inspectEntry(code: string, program: Node, studioOrigin: string): State {
@@ -380,7 +375,7 @@ function inspectEntry(code: string, program: Node, studioOrigin: string): State 
   const ownLine = (pos: number) => /^[ \t]*$/.test(code.slice(lineStartOf(pos), pos));
 
   if (acceptsSibling(root)) {
-    // Als letztes Kind in die äußerste Hülle (Fragment / Provider / Host-Element).
+    // Als letztes Kind in die äußerste Hülle (Fragment / StrictMode).
     const closing = (root.type === "JSXFragment" ? root.closingFragment : root.closingElement) as Node;
     const lineStart = lineStartOf(closing.start);
     const leading = code.slice(lineStart, closing.start);
@@ -391,7 +386,7 @@ function inspectEntry(code: string, program: Node, studioOrigin: string): State 
       inserts.push({ pos: closing.start, text: element });
     }
   } else {
-    // Alles andere (<App />, <Routes>…) in ein Fragment packen – an einer
+    // Alles andere (<App />, <Routes>, Provider, Router, Host-Element …) in ein Fragment packen – an einer
     // Render-Wurzel immer gültig. Bestehende Zeilen bleiben unverändert (kein
     // Neu-Einrücken: das könnte Template-Literale verändern).
     const multiLine = code.slice(root.start, root.end).includes("\n");
@@ -441,8 +436,9 @@ function planEntry(source: string, filePath: string, studioOrigin: string): Setu
  * `return { … }`), als nacktes Objekt oder über eine Top-Level-Konstante.
  * Einstieg: der JSX-Baum eines `render(…)`/`hydrateRoot(…)`-Aufrufs, sonst der
  * der default-exportierten Komponente. Die Bridge wird letztes Kind der äußersten
- * Hülle (Fragment, Provider, `StrictMode`, Router, Host-Element); jede andere
- * Wurzel (`<App />`, `<Routes>`) wird dafür in ein Fragment gepackt.
+ * Hülle, wenn diese ein Fragment oder `StrictMode` ist; jede andere Wurzel
+ * (`<App />`, `<Routes>`, Provider, Router, Host-Element) wird dafür in ein
+ * Fragment gepackt – ein zusätzliches Kind könnte sie zur Laufzeit brechen.
  */
 export function planViteSetupEdits(input: PlanViteSetupEditsInput): ViteSetupPlan {
   const viteConfig = planViteConfig(input.viteConfigSource, input.viteConfigPath);
