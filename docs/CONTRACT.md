@@ -1,5 +1,9 @@
 # Editkraft Contract (`@editkraft/schema`)
 
+> **Scope:** the block-tree part of this contract belongs to **classic mode**
+> (legacy, supported for existing sites). The `ek:git-*` messages of git mode
+> are documented in English in [`GIT-MODE.md`](GIT-MODE.md#message-protocol).
+
 Die verbindliche Schnittstelle zwischen Renderer (`@editkraft/react`), CLI
 (`editkraft`) **und dem Studio** (Nachbar-Repo `editkraft-studio`). Nur diese
 Datei und `DECISIONS.md` sind für das Studio-Team maßgeblich.
@@ -108,7 +112,11 @@ das CLI in Meilenstein 2 an.
 
 ## Versionierung
 
-- `SCHEMA_VERSION` – MUSS mit `package.json.version` übereinstimmen.
+- `SCHEMA_VERSION` – Version des Blockbaum-**Formats** (aktuell `0.1.0`), bewusst
+  NICHT die npm-Paketversion. Wird in jeden gespeicherten Baum und in
+  `ek_page_versions.schema_version` gestempelt; ändert sich nur bei einer
+  Format-Änderung (additive Paket-Releases lassen sie unverändert). Per Test
+  gepinnt; muss in der Major der Paketversion bleiben.
 - `satisfies(version, range)` / `isCompatible(writtenVersion, supportedRange)` –
   SemVer-Range-Prüfung (unterstützt `^`, `~`, Wildcards, Komparatoren, `||`).
 - `majorOf(version)`.

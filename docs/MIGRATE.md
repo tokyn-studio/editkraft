@@ -1,4 +1,10 @@
-# Migrating an existing site to Editkraft
+# Migrating an existing site to Editkraft (classic mode)
+
+> **Legacy — classic mode.** This playbook describes the original block-based
+> setup (registered blocks, content in the site owner's Supabase). It stays
+> supported for existing sites. For new sites use **git mode**, which needs two
+> lines instead of a migration: see the [README](../README.md) and
+> [`GIT-MODE.md`](GIT-MODE.md).
 
 **Audience: coding agents** (Claude Code, Cursor, …) working in the customer's
 repo — and the developers driving them. This playbook turns an existing
@@ -26,11 +32,15 @@ without the preview route — the editor then shows the site's 404 page.
    be edited. For components that only take `children`, pass
    `<span data-ek-field="…">` through.
 3. **Props are ek-primitives only** (`ekText`, `ekText({multiline})`,
-   `ekRichText`, `ekImage`, `ekLink`, each optionally `.optional()`).
+   `ekRichText`, `ekImage`, `ekLink`, `ekSelect`, each optionally
+   `.optional()`).
    - Object arrays (cards, rows) → parent block with `slots` + child blocks.
    - Paragraph/bullet lists → ONE `ekRichText` field with `<p>`/list tags
      (`ekList` is not inline-editable).
-   - No boolean/enum → model variants as separate child-block types
+   - Fixed choices (icon keys, layout variants) → `ekSelect({ options })`;
+     the editor gets an options popover instead of free text. There is no
+     boolean primitive — use a two-option `ekSelect`, or model structurally
+     different variants as separate child-block types
      (e.g. `MetricTile` / `MetricTileHighlight`).
 4. **i18n:** one `ek_pages` row per locale, same `slug`, shared
    `translation_group_id`. Set `locales`/`defaultLocale` in
@@ -116,8 +126,9 @@ not available yet; leave such pages as code and say so in your report.
 
 Also keep in code (for now) and report as "stays code":
 
-- **Icon/variant keys**: there is no select primitive; if a key must be
-  editable, use `ekText` and render a safe fallback for unknown values.
+- **Icon/variant keys** that nobody needs to edit. If a key must be editable,
+  use `ekSelect` with the allowed values and render a safe fallback for
+  unknown ones (see the `ekSelect` section of the `@editkraft/react` README).
 - **Legal-style rich content** needing headings/lists beyond the sanitizer
   allowlist — either a block-local sanitizer or keep the existing format.
 

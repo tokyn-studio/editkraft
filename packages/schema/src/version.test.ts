@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   SCHEMA_VERSION,
@@ -15,6 +17,26 @@ afterEach(() => _resetMigrations());
 describe("SCHEMA_VERSION", () => {
   it("ist eine gültige SemVer", () => {
     expect(SCHEMA_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+
+  it("ist die FORMAT-Version des Blockbaums und bewusst gepinnt (nicht die Paketversion)", () => {
+    // Der Wert wird in jeden gespeicherten Baum und in
+    // ek_page_versions.schema_version gestempelt; Renderer gaten darauf.
+    // Wer ihn ändert, ändert das Format für alle ausgelieferten Seiten —
+    // das muss eine bewusste Entscheidung sein (dann diesen Test anpassen),
+    // kein Nebeneffekt eines Paket-Releases.
+    expect(SCHEMA_VERSION).toBe("0.1.0");
+  });
+
+  it("driftet nicht über die Paketversion hinaus und bleibt in deren Major", () => {
+    const pkg = JSON.parse(
+      readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"),
+    ) as { version: string };
+    // Ein Format kann nicht neuer sein als das Paket, das es definiert …
+    expect(satisfies(SCHEMA_VERSION, `<=${pkg.version}`)).toBe(true);
+    // … und ein Major-Release des Pakets (= Format-Bruch laut Contract) zwingt
+    // dazu, die Format-Version hier bewusst mitzuziehen.
+    expect(majorOf(SCHEMA_VERSION)).toBe(majorOf(pkg.version));
   });
 });
 

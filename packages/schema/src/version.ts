@@ -1,11 +1,22 @@
 import type { PageContent } from "./block";
 
 /**
- * SemVer of the contract. MUST match the `version` in package.json.
- * Every written block tree carries the schemaVersion it was created under.
+ * Version of the block-tree FORMAT — deliberately NOT the npm package version.
+ * Every written block tree carries the schemaVersion it was created under
+ * (`content.schemaVersion`, `ek_page_versions.schema_version`); renderers
+ * gate on it via `isCompatible` / `defaultSupportedRange()` (same major).
+ *
+ * It only changes when the tree format itself changes. Additive package
+ * releases (new field kinds, protocol messages, migrations) keep it as is:
+ * bumping it would re-stamp every newly saved page and lock out customer
+ * sites that pinned a narrow `supportedSchemaRange` — without any format
+ * change behind it. The package version is reported separately (the preview
+ * sends the `@editkraft/react` version as `ek:runtime-info`).
  *
  * Breaking-change rule: anything that invalidates an existing block tree
- * or changes the behavior of the field primitives is a major release.
+ * or changes the behavior of the field primitives is a major release — and
+ * the only reason to raise the major here. `version.test.ts` pins the value
+ * so it cannot change by accident.
  */
 export const SCHEMA_VERSION = "0.1.0";
 

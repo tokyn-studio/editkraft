@@ -132,3 +132,109 @@ describe("Site-Globals-Messages", () => {
     expect(parseMessage({ channel: "editkraft", v: 1, type: "ek:does-not-exist" })).toBeNull();
   });
 });
+
+describe("Git-Modus-Messages", () => {
+  const edit = {
+    editId: "e1",
+    loc: "app/page.tsx:12:6",
+    pathname: "/",
+    oldText: "Hello",
+    newText: "Hello world",
+    tag: "h1",
+  };
+
+  it("alle ek:git-*-Typen laufen durch createMessage + parseMessage", () => {
+    const messages = [
+      createMessage("ek:git-hello", {}),
+      createMessage("ek:git-ready", { pathname: "/", annotated: 12 }),
+      createMessage("ek:git-navigated", { pathname: "/about" }),
+      createMessage("ek:git-text-edit", edit),
+      createMessage("ek:git-image-pick", {
+        editId: "e2",
+        loc: null,
+        pathname: "/",
+        src: "/hero.jpg",
+        alt: "",
+      }),
+      createMessage("ek:git-image-set", { editId: "e2", src: "blob:x" }),
+      createMessage("ek:git-revert", { editId: "e1" }),
+      createMessage("ek:git-mark-unresolvable", { editIds: ["e1", "e2"], reason: "no-source-literal" }),
+      createMessage("ek:git-get-scroll", {}),
+      createMessage("ek:git-scroll", { x: 0, y: 1234.5 }),
+      createMessage("ek:git-set-scroll", { x: 0, y: 1234.5 }),
+      createMessage("ek:git-key", { key: "Escape" }),
+    ];
+    for (const msg of messages) {
+      expect(msg.channel).toBe(PROTOCOL_CHANNEL);
+      expect(parseMessage(msg)).toEqual(msg);
+    }
+  });
+
+  it("loc darf null sein, aber nicht fehlen", () => {
+    expect(parseMessage(createMessage("ek:git-text-edit", { ...edit, loc: null }))).not.toBeNull();
+    const { loc: _loc, ...withoutLoc } = edit;
+    expect(
+      parseMessage({ channel: PROTOCOL_CHANNEL, v: PROTOCOL_VERSION, type: "ek:git-text-edit", ...withoutLoc }),
+    ).toBeNull();
+  });
+
+  it("occurrence und context sind optional und werden validiert", () => {
+    const full = createMessage("ek:git-text-edit", {
+      ...edit,
+      occurrence: { index: 1, total: 3 },
+      context: { before: null, after: "Next" },
+    });
+    expect(parseMessage(full)).toEqual(full);
+    // ohne die Felder weiterhin gültig (ältere Runtime)
+    expect(parseMessage(createMessage("ek:git-text-edit", edit))).not.toBeNull();
+    expect(parseMessage({ ...full, occurrence: { index: -1, total: 3 } })).toBeNull();
+    expect(parseMessage({ ...full, occurrence: { index: 0, total: 0 } })).toBeNull();
+    expect(parseMessage({ ...full, occurrence: { index: 0 } })).toBeNull();
+    expect(parseMessage({ ...full, context: { before: "a" } })).toBeNull();
+    expect(parseMessage({ ...full, context: { before: 1, after: null } })).toBeNull();
+  });
+
+  it("verwirft unvollständige oder falsch getypte Payloads", () => {
+    const env = { channel: PROTOCOL_CHANNEL, v: PROTOCOL_VERSION };
+    expect(parseMessage({ ...env, type: "ek:git-ready", pathname: "/" })).toBeNull();
+    expect(parseMessage({ ...env, type: "ek:git-ready", pathname: "/", annotated: -1 })).toBeNull();
+    expect(parseMessage({ ...env, type: "ek:git-image-set", editId: "e" })).toBeNull();
+    expect(parseMessage({ ...env, type: "ek:git-revert" })).toBeNull();
+    // ek:git-mark-unresolvable: editIds nicht leer, begrenzt; reason Pflicht und begrenzt.
+    const mark = { ...env, type: "ek:git-mark-unresolvable" };
+    expect(parseMessage({ ...mark, editIds: ["e1"], reason: "" })).not.toBeNull();
+    expect(parseMessage({ ...mark, editIds: [], reason: "x" })).toBeNull();
+    expect(parseMessage({ ...mark, editIds: ["e1"] })).toBeNull();
+    expect(parseMessage({ ...mark, editIds: "e1", reason: "x" })).toBeNull();
+    expect(parseMessage({ ...mark, editIds: [""], reason: "x" })).toBeNull();
+    expect(parseMessage({ ...mark, editIds: ["e1"], reason: "x".repeat(201) })).toBeNull();
+    expect(
+      parseMessage({ ...mark, editIds: Array.from({ length: 201 }, (_, i) => `e${i}`), reason: "x" }),
+    ).toBeNull();
+    expect(parseMessage({ channel: "other", v: 1, type: "ek:git-hello" })).toBeNull();
+  });
+
+  it("Scroll-Nachrichten: x und y sind endliche Zahlen", () => {
+    const env = { channel: PROTOCOL_CHANNEL, v: PROTOCOL_VERSION };
+    for (const type of ["ek:git-scroll", "ek:git-set-scroll"]) {
+      expect(parseMessage({ ...env, type, x: 0, y: 0 })).toEqual({ ...env, type, x: 0, y: 0 });
+      expect(parseMessage({ ...env, type, x: -3, y: 10.25 })).not.toBeNull();
+      expect(parseMessage({ ...env, type, x: 0 })).toBeNull();
+      expect(parseMessage({ ...env, type, y: 0 })).toBeNull();
+      expect(parseMessage({ ...env, type, x: "0", y: 0 })).toBeNull();
+      expect(parseMessage({ ...env, type, x: Number.NaN, y: 0 })).toBeNull();
+      expect(parseMessage({ ...env, type, x: 0, y: Number.POSITIVE_INFINITY })).toBeNull();
+    }
+    // Unbekannte Felder werden entfernt.
+    expect(parseMessage({ ...env, type: "ek:git-get-scroll", x: 1 })).toEqual({ ...env, type: "ek:git-get-scroll" });
+  });
+
+  it("ek:git-key: nur Escape", () => {
+    const env = { channel: PROTOCOL_CHANNEL, v: PROTOCOL_VERSION };
+    const type = "ek:git-key";
+    expect(parseMessage({ ...env, type, key: "Escape", code: "Escape" })).toEqual({ ...env, type, key: "Escape" });
+    for (const key of ["Enter", "escape", "Esc", "", 27, null, undefined]) {
+      expect(parseMessage({ ...env, type, key })).toBeNull();
+    }
+  });
+});

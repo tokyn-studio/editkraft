@@ -1,9 +1,107 @@
 ---
 name: editkraft
-description: Use when making a React component in a Next.js + Supabase project editable in the Editkraft Studio – converting component props into Editkraft field primitives, writing defineBlock, registering the block, and handling schema migrations when a component is reworked.
+description: Use when a Next.js site should become editable for a client with editkraft. Git mode (default for new sites) – add the two-line setup (withEditkraftSource in the Next config, EditkraftSourceBridge in the root layout) and write JSX so that text and images stay click-editable. Classic mode (legacy, existing Supabase-based sites) – convert component props into Editkraft field primitives, write defineBlock, add data-ek-field, register the block, handle schema migrations.
 ---
 
-# Editkraft: Komponenten CMS-fähig machen
+# editkraft
+
+editkraft has two modes. **Pick git mode unless the project already uses
+classic mode** (it then has `editkraft.config.ts`, `blocks/registry.ts` and
+`ek_*` tables in Supabase).
+
+| | Git mode (default) | Classic mode (legacy) |
+| --- | --- | --- |
+| Source of truth | the site's Git repository | the site owner's Supabase |
+| Setup | two lines, below | CLI + block refactoring + content migration |
+| Use for | every new site | existing classic sites only |
+
+## Git mode: the two-line setup
+
+Goal: the client clicks text and images in a preview in the editkraft Studio;
+each save becomes a commit. The site needs exactly this (Next.js App Router):
+
+```bash
+npm i @editkraft/react   # in the Next app's own package.json
+```
+
+**1. Next config** — wrap whatever is exported today, as the OUTERMOST wrapper:
+
+```ts
+// next.config.ts (same for .mjs / .js)
+import { withEditkraftSource } from "@editkraft/react/source/next";
+
+export default withEditkraftSource(nextConfig);
+// with other helpers: withEditkraftSource(withNextIntl(nextConfig))
+// CommonJS: const { withEditkraftSource } = require("@editkraft/react/source/next");
+//           module.exports = withEditkraftSource(nextConfig);
+```
+
+**2. Root layout** — last child of `<body>`:
+
+```tsx
+// app/layout.tsx
+import { EditkraftSourceBridge } from "@editkraft/react/source";
+
+<body>
+  {children}
+  <EditkraftSourceBridge studioOrigins={["https://studio.editkraft.com"]} />
+</body>
+```
+
+Rules for the setup:
+
+- Do **not** add env variables, API routes, a database or a config file — none
+  are needed. On Vercel, annotation switches on for preview deployments by
+  itself (`VERCEL_ENV=preview`). Only on other hosts set `EDITKRAFT_SOURCE=1`
+  for the preview/draft build. Never set it for production.
+- Do **not** write `data-ek-loc`, `data-ek-rich` or `data-ek-mixed` by hand;
+  the build adds them.
+- `studioOrigins` are exact origins: no trailing slash, no wildcard.
+- Monorepo with the app in a subfolder:
+  `withEditkraftSource(nextConfig, { root: "../.." })` (the repository root).
+- The edits can also be computed with `planSetupEdits` from
+  `@editkraft/react/source/setup`; it is idempotent and reports `manual` for
+  file shapes it does not recognise.
+- Verify: `EDITKRAFT_SOURCE=1 npx next build` succeeds and the HTML contains
+  `data-ek-loc`; a plain `npx next build` contains none.
+
+### Writing JSX that stays editable
+
+Only lowercase host elements, `<Link>` and `<img>`/`<Image>` are annotated, and
+a text is editable when it is the direct child of such an element.
+
+```tsx
+// editable
+<h1>Welcome to Müller Bau</h1>
+<p>{t("hero.intro")}</p>
+<Image src="/team.jpg" alt="Our team" width={800} height={600} />
+
+// NOT editable – text is assembled from parts
+<p>© {year} {company}</p>
+// better: keep the literal in its own element
+<p>© {year} <span>Müller Bau GmbH</span></p>
+
+// Editable as formatted text – but only while the HTML sticks to
+// p, br, strong/b, em/i, u, a[href], ul/ol/li and attribute-free span.
+// Classes, inline styles, headings or images lock the whole block.
+<div dangerouslySetInnerHTML={{ __html: html }} />
+```
+
+- Prefer writing client-editable text as JSX children of host elements in the
+  page/section file. Text passed as a prop to your own component
+  (`<Heading title="…" />`) is located in the component file, where it is only
+  `{title}` — such edits cannot always be mapped back to the literal.
+- Do not split one sentence over several expressions if the client should be
+  able to edit it.
+- Reference: `docs/GIT-MODE.md` in the editkraft repository
+  (https://github.com/tokyn-studio/editkraft/blob/main/docs/GIT-MODE.md).
+
+---
+
+# Classic mode (legacy): Komponenten CMS-fähig machen
+
+> Nur für Projekte, die bereits im Classic-Modus laufen. Für neue Sites gilt
+> der Git-Modus oben.
 
 Dieser Skill hilft, bestehende React-Komponenten in einem Next.js-Projekt für das
 **Editkraft-Studio** editierbar zu machen. Editkraft rendert Content aus der
@@ -15,7 +113,9 @@ aus den **Feld-Primitives** eines Blocks.
 Eine Komponente wird zum Block, indem du:
 1. ihre **inhaltlichen** Props auf Editkraft-Feld-Primitives abbildest,
 2. mit `defineBlock` ein Block-Schema definierst (deutschsprachiges `label`),
-3. Definition + Komponente in `blocks/registry.ts` registrierst.
+3. **jedes editierbare Element mit `data-ek-field="<propName>"` auszeichnest**
+   (siehe unten – ohne das Attribut ist der Block im Studio nicht editierbar),
+4. Definition + Komponente in `blocks/registry.ts` registrierst.
 
 ```ts
 import { defineBlock, ekText, ekImage, ekLink } from "@editkraft/schema";
@@ -39,12 +139,39 @@ const hero = defineBlock({
 | `ekRichText({ label })` | formatierter Text | HTML/Markdown-`string` |
 | `ekImage({ label })` | Bilder | `{ assetId, alt?, url?, width?, height? }` |
 | `ekLink({ label })` | Links/Buttons | `{ href, label?, external? }` |
+| `ekSelect({ label, options })` | feste Auswahl (Icon-Key, Variante) | `string` (einer der `options[].value`) |
 | `ekColor({ label })` | Farben | Hex oder Token-`string` |
 | `ekList(item, { label })` | Wiederholungen | `item[]` |
 | `ekReference({ to, label })` | Verweise | `{ id }` |
 
 **Labels immer auf Deutsch** und aus Endkundensicht ("Überschrift", nicht
 "headline"). Optionale Felder mit `.optional()`.
+
+## Pflicht: `data-ek-field` an jedem editierbaren Element
+
+Das Studio editiert **ausschließlich inline** in der Vorschau – es gibt kein
+Seitenpanel mit Formularfeldern. Ein Element wird nur editierbar, wenn es
+`data-ek-field` mit dem **Namen der Prop aus dem Schema** trägt:
+
+```tsx
+export function Hero({ headline, image, cta }: HeroProps) {
+  return (
+    <section className="hero">
+      <h1 data-ek-field="headline">{headline}</h1>
+      <img data-ek-field="image" src={image.url} alt={image.alt ?? ""} />
+      {cta ? <a data-ek-field="cta" href={cta.href}>{cta.label}</a> : null}
+    </section>
+  );
+}
+```
+
+- Der Wert muss exakt dem Schema-Key entsprechen (`headline`, nicht `Headline`).
+- Das Attribut gehört an das Element, das den Wert **direkt** rendert (`<h1>`,
+  `<img>`, `<a>`), nicht an einen Wrapper mit weiterem Inhalt.
+- Nimmt eine fremde Komponente nur `children`, reiche ein
+  `<span data-ek-field="…">{wert}</span>` hinein.
+- Ein Block **ohne** `data-ek-field` rendert normal, lässt sich aber nicht
+  bearbeiten – der häufigste Fehler bei neuen Blöcken.
 
 ## Was gehört NIE ins Schema
 
@@ -131,9 +258,13 @@ export function Hero({
 }) {
   return (
     <section className="hero">
-      <h1>{headline}</h1>
-      {subline ? <p>{subline}</p> : null}
-      {cta ? <a href={cta.href} className="btn">{cta.label ?? cta.href}</a> : null}
+      <h1 data-ek-field="headline">{headline}</h1>
+      {subline ? <p data-ek-field="subline">{subline}</p> : null}
+      {cta ? (
+        <a data-ek-field="cta" href={cta.href} className="btn">
+          {cta.label ?? cta.href}
+        </a>
+      ) : null}
     </section>
   );
 }
@@ -157,7 +288,8 @@ const heroBlock = defineBlock({
 ```
 
 Beachte: Die CSS-Klasse `hero` und `btn` bleiben in der Komponente (Styling,
-kein Content). Nur Text und Link werden editierbar.
+kein Content). Nur Text und Link werden editierbar – jeweils über
+`data-ek-field` mit dem Prop-Namen.
 
 ---
 
@@ -223,7 +355,7 @@ export function Leistungen({
 }) {
   return (
     <section>
-      {ueberschrift ? <h2>{ueberschrift}</h2> : null}
+      {ueberschrift ? <h2 data-ek-field="ueberschrift">{ueberschrift}</h2> : null}
       <ul>{children}</ul>
     </section>
   );
@@ -242,6 +374,7 @@ im Item-Schema (siehe oben).
 - [ ] Deutsche `label`s aus Endkundensicht.
 - [ ] Optionales mit `.optional()`.
 - [ ] Wiederholungen als `ekList` oder Kind-Blöcke über Slots.
+- [ ] Jedes editierbare Element trägt `data-ek-field="<propName>"`.
 - [ ] Block in `blocks/registry.ts` registriert.
 - [ ] Breaking-Change am Schema → Major + `registerMigration`.
 - [ ] `npx editkraft doctor` läuft grün.

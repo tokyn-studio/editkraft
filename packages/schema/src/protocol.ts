@@ -113,6 +113,211 @@ export const ekGlobalUpdateMessage = z.object({
 });
 export type EkGlobalUpdateMessage = z.infer<typeof ekGlobalUpdateMessage>;
 
+// --- Git-Modus -------------------------------------------------------------
+// Zweiter Content-Modus: das GitHub-Repo des Kunden bleibt Single Source of
+// Truth. Die Site-Bridge (`@editkraft/react/source`) meldet Text-/Bild-Edits
+// samt Quelltext-Position (`loc` = "<pfad>:<zeile>:<spalte>" aus `data-ek-loc`),
+// das Studio committet sie auf einen Draft-Branch.
+//
+//   site → studio: ek:git-ready, ek:git-navigated, ek:git-text-edit, ek:git-rich-edit,
+//                  ek:git-image-pick, ek:git-scroll, ek:git-key
+//   studio → site: ek:git-hello (Handshake), ek:git-image-set, ek:git-revert,
+//                  ek:git-mark-unresolvable, ek:git-get-scroll, ek:git-set-scroll
+
+/** Studio → Site: Handshake. Die Site antwortet mit `ek:git-ready`. */
+export const ekGitHelloMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-hello"),
+});
+export type EkGitHelloMessage = z.infer<typeof ekGitHelloMessage>;
+
+/** Site → Studio: Bridge aktiv. `annotated` = Anzahl der `[data-ek-loc]`-Elemente. */
+export const ekGitReadyMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-ready"),
+  pathname: z.string(),
+  annotated: z.number().int().nonnegative(),
+});
+export type EkGitReadyMessage = z.infer<typeof ekGitReadyMessage>;
+
+/** Site → Studio: Routenwechsel innerhalb des iframes. */
+export const ekGitNavigatedMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-navigated"),
+  pathname: z.string(),
+});
+export type EkGitNavigatedMessage = z.infer<typeof ekGitNavigatedMessage>;
+
+/** Site → Studio: Text wurde inline geändert. `oldText`/`newText` sind der Text
+ *  des Elements, beide auf demselben Weg aus der DOM-Struktur abgeleitet
+ *  (Textknoten + `<br>`, nie `innerText`), Whitespace zu einzelnen Leerzeichen
+ *  zusammengezogen – sie enthalten nie Zeilenumbrüche.
+ *
+ *  Optionale Hilfen, um mehrdeutige Treffer im Quelltext aufzulösen. Beide
+ *  beschreiben die ORIGINAL-Seite: für lokal bereits geänderte (noch nicht
+ *  gespeicherte) Elemente zählt deren Originaltext, nicht der aktuelle DOM-Text.
+ *  Formatierte (`data-ek-rich`) und zusammengesetzte (`data-ek-mixed`) Elemente
+ *  zählen nicht mit.
+ *  - `occurrence`: nullbasierte Position des Elements unter allen annotierten
+ *    "simple text"-Elementen der Seite mit demselben normalisierten Originaltext
+ *    (Dokumentreihenfolge) und deren Gesamtzahl.
+ *  - `context`: normalisierter Originaltext (max. 80 Zeichen) des vorherigen /
+ *    nächsten annotierten "simple text"-Elements; `null` am Seitenanfang/-ende. */
+export const ekGitTextEditMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-text-edit"),
+  editId: z.string(),
+  loc: z.string().nullable(),
+  pathname: z.string(),
+  oldText: z.string(),
+  newText: z.string(),
+  tag: z.string(),
+  occurrence: z
+    .object({
+      index: z.number().int().nonnegative(),
+      total: z.number().int().positive(),
+    })
+    .optional(),
+  context: z
+    .object({
+      before: z.string().nullable(),
+      after: z.string().nullable(),
+    })
+    .optional(),
+});
+export type EkGitTextEditMessage = z.infer<typeof ekGitTextEditMessage>;
+
+/** Site → Studio: formatierter Text (`data-ek-rich`, per `dangerouslySetInnerHTML`
+ *  gerendert) wurde geändert.
+ *
+ *  - `oldHtml`: das `innerHTML` des Elements, wie es vor dem Edit im DOM stand –
+ *    beim ersten Edit eines Elements exakt das vom Server gelieferte Markup (vor
+ *    jeder DOM-Änderung erfasst; das Studio sucht diesen String im Quelltext),
+ *    bei jedem weiteren Edit desselben Elements das `newHtml` des vorherigen.
+ *  - `newHtml`: kanonische Serialisierung des bearbeiteten Inhalts. Besteht immer
+ *    `sanitizeRichHtml` (nur Allowlist-Tags, einziges Attribut `<a href>`); das
+ *    Studio prüft serverseitig mit derselben Funktion erneut.
+ *  - `oldText` / `newText`: gerenderter Text, Whitespace normalisiert.
+ *  - `occurrence`: Position unter allen `data-ek-rich`-Elementen der Seite mit
+ *    demselben ORIGINAL-`innerHTML`.
+ *  - `context`: Originaltext (max. 80 Zeichen) des vorherigen / nächsten
+ *    annotierten "simple text"-Elements; `null` am Seitenanfang/-ende.
+ *  - `formattingChanged` (optional, ältere Bridges senden es nicht): `false`, wenn
+ *    sich das kanonische neue Markup vom kanonischen alten NUR im Wortlaut
+ *    unterscheidet – gleiche Tags in gleicher Reihenfolge, gleiche `href`s, Text an
+ *    denselben Stellen. `true`, sobald Tags, Link-Ziele oder die Lage von Text
+ *    relativ zu den Tags abweichen. So erkennt das Studio reine Textänderungen,
+ *    ohne das Markup selbst zu vergleichen (z. B. wenn die Site einen reinen
+ *    String erst beim Rendern in `<p>` verpackt). */
+export const ekGitRichEditMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-rich-edit"),
+  editId: z.string(),
+  loc: z.string().nullable(),
+  pathname: z.string(),
+  oldHtml: z.string(),
+  newHtml: z.string(),
+  oldText: z.string(),
+  newText: z.string(),
+  tag: z.string(),
+  occurrence: z
+    .object({
+      index: z.number().int().nonnegative(),
+      total: z.number().int().positive(),
+    })
+    .optional(),
+  context: z
+    .object({
+      before: z.string().nullable(),
+      after: z.string().nullable(),
+    })
+    .optional(),
+  formattingChanged: z.boolean().optional(),
+});
+export type EkGitRichEditMessage = z.infer<typeof ekGitRichEditMessage>;
+
+/** Site → Studio: Bild angeklickt – das Studio öffnet die Bildauswahl. */
+export const ekGitImagePickMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-image-pick"),
+  editId: z.string(),
+  loc: z.string().nullable(),
+  pathname: z.string(),
+  src: z.string(),
+  alt: z.string(),
+});
+export type EkGitImagePickMessage = z.infer<typeof ekGitImagePickMessage>;
+
+/** Studio → Site: angezeigtes Bild lokal austauschen (Vorschau bis zum Rebuild). */
+export const ekGitImageSetMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-image-set"),
+  editId: z.string(),
+  src: z.string(),
+});
+export type EkGitImageSetMessage = z.infer<typeof ekGitImageSetMessage>;
+
+/** Studio → Site: Edit lokal zurücknehmen (alter Text / alter formatierter Text / altes Bild). */
+export const ekGitRevertMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-revert"),
+  editId: z.string(),
+});
+export type EkGitRevertMessage = z.infer<typeof ekGitRevertMessage>;
+
+/**
+ * Studio → Site: Diese Edits lassen sich keinem Literal im Quelltext zuordnen
+ * (Inhalt kommt zur Laufzeit aus API/CMS/Datenbank). Die Bridge nimmt sie lokal
+ * zurück und zeigt auf den betroffenen Elementen für den Rest der Sitzung einen
+ * Hinweis statt des Editors. Unbekannte `editIds` werden ignoriert. `reason` ist
+ * ein kurzer, maschinenlesbarer Grund (z. B. `"no-source-literal"`).
+ */
+export const ekGitMarkUnresolvableMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-mark-unresolvable"),
+  editIds: z.array(z.string().min(1).max(200)).min(1).max(200),
+  reason: z.string().max(200),
+});
+export type EkGitMarkUnresolvableMessage = z.infer<typeof ekGitMarkUnresolvableMessage>;
+
+/** Studio → Site: aktuelle Scroll-Position erfragen (vor einem Preview-Reload).
+ *  Die Site antwortet mit `ek:git-scroll`. */
+export const ekGitGetScrollMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-get-scroll"),
+});
+export type EkGitGetScrollMessage = z.infer<typeof ekGitGetScrollMessage>;
+
+/** Site → Studio: Scroll-Position des Dokuments in CSS-Pixeln (`window.scrollX/Y`). */
+export const ekGitScrollMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-scroll"),
+  x: z.number().finite(),
+  y: z.number().finite(),
+});
+export type EkGitScrollMessage = z.infer<typeof ekGitScrollMessage>;
+
+/** Studio → Site: Scroll-Position setzen (nach einem Preview-Reload). Die Bridge
+ *  begrenzt auf die Dokumentgröße, scrollt ohne Animation und wiederholt das
+ *  Setzen in den nächsten zwei Animation-Frames (Layout kann noch wachsen). */
+export const ekGitSetScrollMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-set-scroll"),
+  x: z.number().finite(),
+  y: z.number().finite(),
+});
+export type EkGitSetScrollMessage = z.infer<typeof ekGitSetScrollMessage>;
+
+/** Site → Studio: Taste, die das Studio auch dann erreichen soll, wenn der Fokus
+ *  im iframe liegt. Derzeit nur `Escape`, gedrückt in der Seite, während KEIN
+ *  Edit läuft (im Edit bricht Escape den Edit ab und wird nicht gemeldet). */
+export const ekGitKeyMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-key"),
+  key: z.literal("Escape"),
+});
+export type EkGitKeyMessage = z.infer<typeof ekGitKeyMessage>;
+
 export const ekMessage = z.discriminatedUnion("type", [
   ekReadyMessage,
   ekSelectMessage,
@@ -122,6 +327,19 @@ export const ekMessage = z.discriminatedUnion("type", [
   ekFocusFieldMessage,
   ekGlobalsMessage,
   ekGlobalUpdateMessage,
+  ekGitHelloMessage,
+  ekGitReadyMessage,
+  ekGitNavigatedMessage,
+  ekGitTextEditMessage,
+  ekGitRichEditMessage,
+  ekGitImagePickMessage,
+  ekGitImageSetMessage,
+  ekGitRevertMessage,
+  ekGitMarkUnresolvableMessage,
+  ekGitGetScrollMessage,
+  ekGitScrollMessage,
+  ekGitSetScrollMessage,
+  ekGitKeyMessage,
 ]);
 
 export type EkReadyMessage = z.infer<typeof ekReadyMessage>;

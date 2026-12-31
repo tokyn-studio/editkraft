@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { defineGlobals, ekText } from "@editkraft/schema";
+import { COLLECTION_ITEM_PUBLIC_COLUMNS, defineGlobals, ekText } from "@editkraft/schema";
 import {
   loadPublishedPage,
   loadDraftContent,
@@ -12,7 +12,9 @@ import {
   getCollectionItem,
   pageTag,
   globalsTag,
+  collectionTag,
   getAlternateLocales,
+  _resetCollectionWarnings,
 } from "./data";
 import { EditkraftSchemaError, EditkraftError } from "./errors";
 
@@ -680,6 +682,7 @@ describe("getCollection", () => {
       data: { title: "Hallo Welt", body: "<p>Publiziert</p>" },
       publishedAt: "2026-07-01T00:00:00Z",
       sortOrder: null,
+      meta: {},
     });
     // data ist der published-Snapshot, nie draft_data.
     expect(items.some((i) => JSON.stringify(i.data).includes("Draft"))).toBe(false);
@@ -762,6 +765,7 @@ describe("getCollectionItem", () => {
       data: { title: "Hallo Welt", body: "<p>Publiziert</p>" },
       publishedAt: "2026-07-01T00:00:00Z",
       sortOrder: null,
+      meta: {},
     });
   });
 
@@ -818,6 +822,228 @@ describe("getCollectionItem", () => {
     await expect(getCollection(supabase, "blog")).rejects.toMatchObject({
       code: "CONTENT_INVALID",
     });
+  });
+});
+
+/**
+ * Wie `fakeCollectionsDb`, aber `ek_collection_items` kennt die Spalte `meta`
+ * NICHT (Site ohne `editkraft_collection_item_history`-Migration): jeder
+ * select, der `meta` anfragt, scheitert wie bei PostgREST mit 42703.
+ */
+function fakeCollectionsDbWithoutMeta(
+  tables: Record<string, Record<string, unknown>[]>,
+  selects: string[] = [],
+): SupabaseClient {
+  const inner = fakeCollectionsDb(tables);
+  return {
+    from(table: string) {
+      const builder = inner.from(table) as unknown as Record<string, unknown>;
+      if (table !== "ek_collection_items") return builder as never;
+      const failing = { code: "42703", message: "column ek_collection_items.meta does not exist" };
+      builder.select = (cols: string) => {
+        selects.push(cols);
+        if (/\bmeta\b/.test(cols)) {
+          builder.maybeSingle = async () => ({ data: null, error: failing });
+          builder.then = (resolve: (v: { data: unknown; error: unknown }) => void) =>
+            resolve({ data: null, error: failing });
+        }
+        return builder;
+      };
+      return builder as never;
+    },
+  } as unknown as SupabaseClient;
+}
+
+describe("Collections — SEO-meta", () => {
+  const seo = { title: "SEO-Titel", description: "Beschreibung", ogImage: "/og.png", noindex: true };
+  const withMeta = blogItems.map((i) => (i.id === "i1" ? { ...i, meta: seo } : { ...i, meta: null }));
+  const db = () =>
+    fakeCollectionsDb({ ek_collections: [blogCollection], ek_collection_items: withMeta });
+
+  it("getCollectionItem liefert meta des Items", async () => {
+    const item = await getCollectionItem(db(), "blog", "hello-world", { locale: "de" });
+    expect(item?.meta).toEqual(seo);
+  });
+
+  it("getCollection liefert meta je Item, {} wenn nichts gepflegt ist", async () => {
+    const items = await getCollection(db(), "blog", { locale: "de" });
+    expect(items.find((i) => i.slug === "hello-world")?.meta).toEqual(seo);
+    expect(items.find((i) => i.slug === "second-post")?.meta).toEqual({});
+  });
+
+  it("Site ohne meta-Spalte (Migration fehlt): fällt auf den alten Select zurück, meta = {}", async () => {
+    const selects: string[] = [];
+    const supabase = fakeCollectionsDbWithoutMeta(
+      { ek_collections: [blogCollection], ek_collection_items: blogItems },
+      selects,
+    );
+
+    const item = await getCollectionItem(supabase, "blog", "hello-world", { locale: "de" });
+    expect(item?.data.title).toBe("Hallo Welt");
+    expect(item?.meta).toEqual({});
+
+    const items = await getCollection(supabase, "blog", { locale: "de" });
+    expect(items).toHaveLength(3);
+    expect(items.every((i) => JSON.stringify(i.meta) === "{}")).toBe(true);
+    // Erst mit meta versucht, dann ohne wiederholt.
+    expect(selects.some((c) => /\bmeta\b/.test(c))).toBe(true);
+    expect(selects.some((c) => !/\bmeta\b/.test(c))).toBe(true);
+  });
+});
+
+describe("Collections — Spalten-Grant (draft_data ist für anon nicht lesbar)", () => {
+  // Wie PostgREST mit dem Spalten-GRANT aus `editkraft_collection_item_draft_privacy`:
+  // jede Spalte außerhalb der Freigabe (auch `*`) → 42501.
+  const GRANTED = new Set<string>(COLLECTION_ITEM_PUBLIC_COLUMNS);
+  const denied = { code: "42501", message: "permission denied for table ek_collection_items" };
+
+  function anonDb(options: { metaGranted?: boolean } = {}, seen: string[] = []): SupabaseClient {
+    const granted = new Set(GRANTED);
+    if (options.metaGranted === false) granted.delete("meta");
+    const inner = fakeCollectionsDb({
+      ek_collections: [blogCollection],
+      // Der Fake projiziert nicht: ohne Freigabe liefert er `meta` gar nicht erst aus.
+      ek_collection_items:
+        options.metaGranted === false
+          ? blogItems
+          : blogItems.map((item) => ({ ...item, meta: { title: "SEO" } })),
+    });
+    return {
+      from(table: string) {
+        const builder = inner.from(table) as unknown as Record<string, unknown>;
+        if (table !== "ek_collection_items") return builder as never;
+        let forbidden = false;
+        const use = (column: string) => {
+          seen.push(column);
+          if (!granted.has(column)) forbidden = true;
+        };
+        const wrap = (method: string, columnsOf: (...args: never[]) => string[]) => {
+          const original = builder[method] as (...args: unknown[]) => unknown;
+          builder[method] = (...args: unknown[]) => {
+            columnsOf(...(args as never[])).forEach(use);
+            original(...args);
+            return builder;
+          };
+        };
+        wrap("select", (cols: string) => cols.split(",").map((c) => c.trim()));
+        wrap("eq", (column: string) => [column]);
+        wrap("not", (column: string) => [column]);
+        wrap("order", (column: string) => [column]);
+        const maybeSingle = builder.maybeSingle as () => Promise<unknown>;
+        const then = builder.then as (resolve: (v: unknown) => void) => unknown;
+        builder.maybeSingle = async () => (forbidden ? { data: null, error: denied } : maybeSingle());
+        builder.then = (resolve: (v: unknown) => void) =>
+          forbidden ? resolve({ data: null, error: denied }) : then(resolve);
+        return builder as never;
+      },
+    } as unknown as SupabaseClient;
+  }
+
+  it("getCollection / getCollectionItem lesen nur freigegebene Spalten", async () => {
+    const seen: string[] = [];
+    const supabase = anonDb({}, seen);
+    const items = await getCollection(supabase, "blog", { locale: "de" });
+    expect(items.length).toBeGreaterThan(0);
+    expect(items[0]!.meta).toEqual({ title: "SEO" });
+    const item = await getCollectionItem(supabase, "blog", "hello-world", { locale: "de" });
+    expect(item?.data.title).toBe("Hallo Welt");
+    await getCollection(supabase, "blog", { order: { column: "published_at", ascending: false }, limit: 1 });
+    await getCollectionItem(supabase, "blog", "hello-world");
+
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen).not.toContain("*");
+    expect(seen).not.toContain("draft_data");
+    expect(seen.filter((column) => !GRANTED.has(column))).toEqual([]);
+  });
+
+  it("der Fake verhält sich wie Postgres: draft_data und * scheitern mit 42501", async () => {
+    for (const columns of ["*", "id, draft_data"]) {
+      const result = await (anonDb().from("ek_collection_items").select(columns) as unknown as Promise<{
+        error: unknown;
+      }>);
+      expect(result.error).toEqual(denied);
+    }
+  });
+
+  it("meta noch nicht freigegeben (Privacy- vor History-Migration): Fallback ohne meta", async () => {
+    const supabase = anonDb({ metaGranted: false });
+    const item = await getCollectionItem(supabase, "blog", "hello-world", { locale: "de" });
+    expect(item?.data.title).toBe("Hallo Welt");
+    expect(item?.meta).toEqual({});
+    expect((await getCollection(supabase, "blog", { locale: "de" })).length).toBeGreaterThan(0);
+  });
+
+  it("meta nicht freigegeben: warnt genau einmal statt still ein leeres meta zu liefern", async () => {
+    _resetCollectionWarnings();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // Mit Freigabe: kein Hinweis.
+      await getCollection(anonDb(), "blog", { locale: "de" });
+      expect(warn).not.toHaveBeenCalled();
+
+      const supabase = anonDb({ metaGranted: false });
+      await getCollectionItem(supabase, "blog", "hello-world", { locale: "de" });
+      await getCollection(supabase, "blog", { locale: "de" });
+      await getCollectionItem(supabase, "blog", "hello-world", { locale: "de" });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]![0])).toMatch(/ek_collection_items\.meta is not readable/);
+      expect(String(warn.mock.calls[0]![0])).toContain(
+        "grant select (meta) on public.ek_collection_items to anon, authenticated;",
+      );
+
+      // Ein anderer 42501 (z. B. Sortieren nach draft_data) ist kein meta-Problem: kein Hinweis.
+      _resetCollectionWarnings();
+      warn.mockClear();
+      await expect(getCollection(anonDb(), "blog", { order: { column: "draft_data" } })).rejects.toThrow();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      _resetCollectionWarnings();
+    }
+  });
+
+  it("ein Sortieren nach draft_data scheitert sichtbar statt Drafts preiszugeben", async () => {
+    await expect(
+      getCollection(anonDb(), "blog", { order: { column: "draft_data" } }),
+    ).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe("Collections — ISR-Tags", () => {
+  const db = () =>
+    fakeCollectionsDb({ ek_collections: [blogCollection], ek_collection_items: blogItems });
+
+  it("collectionTag ist stabil", () => {
+    expect(collectionTag("blog")).toBe("editkraft:collection:blog");
+  });
+
+  it("bindet getCollection an collectionTag(slug); Optionen sind Teil des Cache-Keys", async () => {
+    cacheCalls.length = 0;
+    await getCollection(db(), "blog", { locale: "de", limit: 2 });
+    await getCollection(db(), "blog", { locale: "en" });
+    const calls = cacheCalls.filter((c) => c.keyParts[0] === "editkraft:collection");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.tags).toEqual([collectionTag("blog")]);
+    expect(JSON.stringify(calls[0]!.keyParts)).not.toBe(JSON.stringify(calls[1]!.keyParts));
+  });
+
+  it("bindet getCollectionItem an collectionTag(collectionSlug); Item/Locale im Cache-Key", async () => {
+    cacheCalls.length = 0;
+    await getCollectionItem(db(), "blog", "hello-world", { locale: "de" });
+    await getCollectionItem(db(), "blog", "second-post", { locale: "de" });
+    const calls = cacheCalls.filter((c) => c.keyParts[0] === "editkraft:collection-item");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.tags).toEqual([collectionTag("blog")]);
+    expect(JSON.stringify(calls[0]!.keyParts)).not.toBe(JSON.stringify(calls[1]!.keyParts));
+  });
+
+  it("cache: false umgeht unstable_cache (immer frisch lesen)", async () => {
+    cacheCalls.length = 0;
+    const items = await getCollection(db(), "blog", { locale: "de", cache: false });
+    const item = await getCollectionItem(db(), "blog", "hello-world", { locale: "de", cache: false });
+    expect(items).toHaveLength(3);
+    expect(item?.slug).toBe("hello-world");
+    expect(cacheCalls).toHaveLength(0);
   });
 });
 

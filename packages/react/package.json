@@ -1,7 +1,37 @@
 {
   "name": "@editkraft/react",
   "version": "0.14.2",
-  "description": "Editkraft-Renderer: Block-Registry, EditkraftPage und Revalidate-Handler für Next.js",
+  "description": "Client editing for React sites that live in Git (Next.js, early: Vite + React): build-time source annotation and a preview bridge for the editkraft Studio (git mode), plus the classic block renderer.",
+  "keywords": [
+    "editkraft",
+    "nextjs",
+    "next.js",
+    "react",
+    "cms",
+    "visual-editing",
+    "inline-editing",
+    "client-editing",
+    "git-based-cms",
+    "headless-cms",
+    "vercel",
+    "website-editor",
+    "app-router",
+    "turbopack",
+    "webpack-loader",
+    "supabase",
+    "vite",
+    "vite-plugin",
+    "react-router"
+  ],
+  "homepage": "https://editkraft.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tokyn-studio/editkraft.git",
+    "directory": "packages/react"
+  },
+  "bugs": {
+    "url": "https://github.com/tokyn-studio/editkraft/issues"
+  },
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -19,7 +49,33 @@
       "types": "./dist/preview.d.ts",
       "import": "./dist/preview.js",
       "require": "./dist/preview.cjs"
-    }
+    },
+    "./source": {
+      "types": "./dist/source.d.ts",
+      "import": "./dist/source.js",
+      "require": "./dist/source.cjs"
+    },
+    "./source/client": {
+      "types": "./dist/source-client.d.ts",
+      "import": "./dist/source-client.js",
+      "require": "./dist/source-client.cjs"
+    },
+    "./source/next": {
+      "types": "./dist/source-next.d.ts",
+      "import": "./dist/source-next.js",
+      "require": "./dist/source-next.cjs"
+    },
+    "./source/vite": {
+      "types": "./dist/source-vite.d.ts",
+      "import": "./dist/source-vite.js",
+      "require": "./dist/source-vite.cjs"
+    },
+    "./source/setup": {
+      "types": "./dist/source-setup.d.ts",
+      "import": "./dist/source-setup.js",
+      "require": "./dist/source-setup.cjs"
+    },
+    "./source/loader": "./dist/source-loader.cjs"
   },
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -32,6 +88,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@babel/parser": "^7.29.21",
     "@editkraft/schema": "workspace:^"
   },
   "peerDependencies": {
@@ -40,13 +97,23 @@
     "react": ">=18",
     "react-dom": ">=18"
   },
+  "peerDependenciesMeta": {
+    "next": {
+      "optional": true
+    },
+    "@supabase/supabase-js": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@supabase/supabase-js": "^2.50.0",
     "@testing-library/react": "^16.1.0",
     "@types/node": "^20.14.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "esbuild": "^0.27.7",
     "jsdom": "^25.0.0",
+    "magic-string": "^0.30.21",
     "next": "^15.1.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -58,10 +125,5 @@
   "publishConfig": {
     "access": "public",
     "provenance": true
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/tokyn-studio/editkraft.git",
-    "directory": "packages/react"
   }
 }

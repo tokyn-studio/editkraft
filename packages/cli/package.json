@@ -1,7 +1,33 @@
 {
   "name": "editkraft",
   "version": "0.6.1",
-  "description": "Editkraft-CLI: init & doctor für Next.js-Projekte mit Supabase",
+  "description": "editkraft CLI for classic mode: init, doctor, scan and update for Next.js projects that keep editable content in Supabase.",
+  "keywords": [
+    "editkraft",
+    "nextjs",
+    "next.js",
+    "react",
+    "cms",
+    "visual-editing",
+    "inline-editing",
+    "client-editing",
+    "git-based-cms",
+    "headless-cms",
+    "vercel",
+    "website-editor",
+    "cli",
+    "supabase",
+    "scaffold"
+  ],
+  "homepage": "https://editkraft.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tokyn-studio/editkraft.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/tokyn-studio/editkraft/issues"
+  },
   "license": "MIT",
   "type": "module",
   "bin": {
@@ -35,10 +61,5 @@
   "publishConfig": {
     "access": "public",
     "provenance": true
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/tokyn-studio/editkraft.git",
-    "directory": "packages/cli"
   }
 }

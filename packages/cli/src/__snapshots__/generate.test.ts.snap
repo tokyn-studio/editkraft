@@ -18,7 +18,7 @@ NEXT_PUBLIC_EDITKRAFT_STUDIO_ORIGIN=https://studio.editkraft.com
   "app/[...slug]/page.tsx": "import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { EditkraftPage, EditkraftError } from "@editkraft/react";
+import { EditkraftPage, EditkraftError, loadPublishedPage } from "@editkraft/react";
 import { registry } from "@/blocks/registry";
 import editkraftConfig from "@/editkraft.config";
 
@@ -32,7 +32,8 @@ import editkraftConfig from "@/editkraft.config";
  *
  * i18n projects (e.g. next-intl with an app/[locale] segment): move this
  * file to app/[locale]/[...slug]/page.tsx, take \`locale\` from params and
- * pass it to <EditkraftPage locale={locale} …>. If your middleware uses a
+ * pass it to localeOptions(locale) in BOTH generateMetadata and the page
+ * below, so the metadata always belongs to the rendered row. If your middleware uses a
  * path matcher, exclude \`editkraft\` from it so the Studio preview iframe
  * is not redirected.
  */
@@ -44,24 +45,41 @@ function publicClient(): SupabaseClient {
   );
 }
 
+/**
+ * Locale options shared by the page and its metadata — both must resolve
+ * the SAME row. Without a locale the lookup stays deterministic even when a
+ * slug is published in several locales (first locale in ascending order).
+ */
+function localeOptions(locale?: string) {
+  return {
+    ...(locale ? { locale } : {}),
+    ...(editkraftConfig.defaultLocale ? { defaultLocale: editkraftConfig.defaultLocale } : {}),
+  };
+}
+
 export async function generateMetadata({
   params,
 }: {
   params: Promise<{ slug: string[] }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  const slugPath = slug.join("/");
-  const { data: page } = await publicClient()
-    .from("ek_pages")
-    .select("title, meta")
-    .eq("slug", slugPath)
-    .eq("status", "published")
-    .maybeSingle();
+  let page;
+  try {
+    // Same loader (and cache entry) as the page itself: no second query.
+    page = await loadPublishedPage(publicClient(), slug.join("/"), localeOptions());
+  } catch {
+    // The page component reports load errors; metadata just stays empty.
+    return {};
+  }
   if (!page) return {};
-  const meta = (page.meta ?? {}) as { description?: string };
+  const { meta } = page;
+  // SEO title from the Studio wins over the page name.
+  const title = meta.title || page.title;
   return {
-    title: page.title,
+    title,
     ...(meta.description ? { description: meta.description } : {}),
+    ...(meta.ogImage ? { openGraph: { title, images: [meta.ogImage] } } : {}),
+    ...(meta.noindex ? { robots: { index: false, follow: false } } : {}),
   };
 }
 
@@ -76,7 +94,7 @@ export default async function EditkraftContentPage({
       supabase: publicClient(),
       slug: slug.join("/"),
       registry,
-      defaultLocale: editkraftConfig.defaultLocale,
+      ...localeOptions(),
     });
   } catch (error) {
     if (error instanceof EditkraftError && error.code === "PAGE_NOT_FOUND") {
@@ -568,6 +586,85 @@ create policy "ek public reads published collection items"
   on public.ek_collection_items for select
   to anon, authenticated
   using (published_data is not null);
+",
+  "supabase/migrations/20260101000005_editkraft_collection_item_history.sql": "-- Editkraft collection-item SEO + history: mirrors ek_pages/ek_page_versions
+-- for ek_collection_items. Additive; safe to run on existing installations.
+
+-- ---------------------------------------------------------------------------
+-- ek_collection_items.meta (SEO title/description/…, same shape as ek_pages.meta)
+-- ---------------------------------------------------------------------------
+alter table public.ek_collection_items
+  add column if not exists meta jsonb not null default '{}'::jsonb;
+
+-- meta is public (like ek_pages.meta). Where editkraft_collection_item_draft_privacy
+-- already ran, anon/authenticated only hold COLUMN-level grants, and a column
+-- added afterwards is not covered by them — so grant it here. Harmless where the
+-- table-level grant still exists; safe to re-run.
+grant select (meta) on public.ek_collection_items to anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- ek_collection_item_versions (append-only; every save is a new version).
+-- Studio-internal only — the public renderer reads published_data directly,
+-- never this table, so it gets no anon/authenticated grant or policy.
+-- ---------------------------------------------------------------------------
+create table if not exists public.ek_collection_item_versions (
+  id uuid primary key default gen_random_uuid(),
+  item_id uuid not null references public.ek_collection_items (id) on delete cascade,
+  data jsonb not null,
+  created_by uuid,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists ek_collection_item_versions_item_id_idx
+  on public.ek_collection_item_versions (item_id);
+
+alter table public.ek_collection_item_versions enable row level security;
+
+grant all on public.ek_collection_item_versions to service_role;
+",
+  "supabase/migrations/20260101000006_editkraft_collection_item_draft_privacy.sql": "-- Editkraft: unpublished collection-item edits (draft_data) are no longer
+-- readable with the anon key. Replaces the table-level select grant on
+-- ek_collection_items with a column-level grant on the published columns.
+-- No data is changed; safe to run on existing installations and to re-run.
+
+do $$
+declare
+  public_columns text;
+begin
+  if to_regclass('public.ek_collection_items') is null then
+    return;
+  end if;
+
+  -- Removes the table-level grant (and Supabase's default privileges) together
+  -- with any column-level grants from an earlier run.
+  revoke all on public.ek_collection_items from anon, authenticated;
+
+  select string_agg(quote_ident(column_name), ', ' order by ordinal_position)
+    into public_columns
+    from information_schema.columns
+   where table_schema = 'public'
+     and table_name = 'ek_collection_items'
+     and column_name in ('id', 'collection_id', 'slug', 'locale', 'translation_group_id', 'published_data', 'published_at', 'sort_order', 'created_at', 'updated_at', 'meta');
+
+  if public_columns is not null then
+    execute format(
+      'grant select (%s) on public.ek_collection_items to anon, authenticated',
+      public_columns
+    );
+  end if;
+
+  grant all on public.ek_collection_items to service_role;
+
+  -- Unchanged, restated so this migration is self-contained: anon/authenticated
+  -- only ever see rows that have a published snapshot.
+  alter table public.ek_collection_items enable row level security;
+
+  drop policy if exists "ek public reads published collection items" on public.ek_collection_items;
+  create policy "ek public reads published collection items"
+    on public.ek_collection_items for select
+    to anon, authenticated
+    using (published_data is not null);
+end $$;
 ",
 }
 `;
