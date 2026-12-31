@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { sanitizeRichHtml } from "@editkraft/schema";
-import { canHoldBlocks, normalizeRich, richConforms, serializeRich } from "./rich";
+import { canHoldBlocks, normalizeRich, richConforms, richStructure, serializeRich } from "./rich";
 
 function host(html: string, tag = "div"): HTMLElement {
   const el = document.createElement(tag);
@@ -173,6 +173,26 @@ describe("normalizeRich", () => {
     );
     expect(html).toBe("Title<br>d<br>");
     expect(sanitizeRichHtml(html).ok).toBe(true);
+  });
+});
+
+describe("richStructure", () => {
+  it("gleiches Gerüst bei reiner Wortlaut-Änderung – auch mit Entities und `>` im href", () => {
+    expect(richStructure("<p>Old text</p>")).toBe(richStructure("<p>New &amp; longer &lt;text&gt;</p>"));
+    expect(richStructure('Go <a href="/a?x=1&amp;y=&gt;">here</a> now<br>ok')).toBe(
+      richStructure('Come <a href="/a?x=1&amp;y=&gt;">there</a> later<br>fine'),
+    );
+    expect(richStructure("")).toBe("");
+  });
+
+  it("anderes Gerüst bei Tags, Link-Zielen oder verschobenem/neuem Textabschnitt", () => {
+    const base = richStructure("<p>One <strong>bold</strong> word</p>");
+    expect(richStructure("<p>One bold word</p>")).not.toBe(base);
+    expect(richStructure("<p>One <em>bold</em> word</p>")).not.toBe(base);
+    expect(richStructure("<p><strong>One bold</strong> word</p>")).not.toBe(base);
+    expect(richStructure("<p>One <strong>bold</strong> word</p><p>More</p>")).not.toBe(base);
+    expect(richStructure('<a href="/a">x</a>')).not.toBe(richStructure('<a href="/b">x</a>'));
+    expect(richStructure("text")).not.toBe(richStructure(""));
   });
 });
 

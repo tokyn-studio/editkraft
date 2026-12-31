@@ -65,6 +65,20 @@ export function serializeRich(root: Node): string {
 }
 
 /**
+ * Gerüst eines KANONISCHEN Markups (Ausgabe von `serializeRich`): alle Tags samt
+ * `href`, jeder nicht leere Textabschnitt ersetzt durch einen Platzhalter. Zwei
+ * Markups mit gleichem Gerüst unterscheiden sich nur im Wortlaut. Verlässt sich
+ * darauf, dass `<`/`>` im kanonischen Markup nur als Tag-Grenzen vorkommen (Text
+ * und Attributwerte sind escaped).
+ */
+export function richStructure(html: string): string {
+  return html
+    .split(/(<[^>]*>)/)
+    .map((part, index) => (index % 2 === 1 ? part : part === "" ? "" : "\u0000"))
+    .join("");
+}
+
+/**
  * Besteht der AKTUELLE Inhalt von `root` ausschließlich aus Allowlist-Markup?
  * Nur dann ist ein formatierter Block editierbar – sonst würde beim Speichern
  * Markup (Klassen, Bilder, Überschriften …) stillschweigend verloren gehen.

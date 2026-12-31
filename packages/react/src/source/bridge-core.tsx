@@ -3,7 +3,7 @@
 import { isSafeRichHref, sanitizeRichHtml } from "@editkraft/schema/rich-html";
 import { GIT_SESSION_KEY } from "./git-hello";
 import { createGitMessage, parseGitStudioMessage, type GitSiteMessage } from "./git-protocol";
-import { canHoldBlocks, normalizeRich, richConforms, serializeRich } from "./rich";
+import { canHoldBlocks, normalizeRich, richConforms, richStructure, serializeRich } from "./rich";
 
 /**
  * Framework-neutraler Kern der Preview-Bridge für den Git-Modus. Gegenstück zur
@@ -1087,6 +1087,9 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
           tag: el.tagName.toLowerCase(),
           occurrence: current.occurrence,
           context: current.context,
+          // Nur der Wortlaut anders (gleiche Tags, gleiche Link-Ziele, Text an
+          // denselben Stellen) → false.
+          formattingChanged: richStructure(newHtml) !== richStructure(current.canonicalOld),
         }),
       );
     }

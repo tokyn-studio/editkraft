@@ -142,6 +142,7 @@ describe("EditkraftSourceBridge: formatierter Text (data-ek-rich)", () => {
       tag: "div",
       occurrence: { index: 0, total: 1 },
       context: { before: "Title", after: "Footer" },
+      formattingChanged: false,
     });
     expect(parseMessage(edit)).not.toBeNull();
     expect(sanitizeRichHtml(edit.newHtml)).toEqual({ ok: true, html: edit.newHtml });
@@ -305,6 +306,7 @@ describe("EditkraftSourceBridge: formatierter Text (data-ek-rich)", () => {
     expect(sent("ek:git-rich-edit")[0].newHtml).toBe(
       '<p>Read <a href="https://example.com/docs?a=1&amp;b=2">the docs</a> now</p>',
     );
+    expect(sent("ek:git-rich-edit")[0].formattingChanged).toBe(true);
     expect(prompt).not.toHaveBeenCalled();
     prompt.mockRestore();
   });
@@ -364,6 +366,60 @@ describe("EditkraftSourceBridge: formatierter Text (data-ek-rich)", () => {
     fireEvent.click(button("bold"));
     fireEvent.click(button("done"));
     expect(sent("ek:git-rich-edit")[1].newHtml).toBe("<b>Old</b> style and <b>more</b>");
+    expect(sent("ek:git-rich-edit").map((edit) => edit.formattingChanged)).toEqual([true, true]);
+  });
+
+  it("formattingChanged: false bei reiner Wortlaut-Änderung, true bei Tags, Link-Zielen oder verschobenem Text", () => {
+    // Die Site verpackt einen reinen String selbst in <p>: nur der Wortlaut ändert sich.
+    const { rich, button, input } = setup(
+      "<p>Plain text wrapped by the site</p>",
+      '<p>See <a href="/a">the docs</a> today</p>',
+      "<p>One <strong>bold</strong> word</p>",
+      "<p>First</p><p>Second</p>",
+    );
+    const edit = (el: HTMLElement, change: () => void) => {
+      fireEvent.click(el);
+      change();
+      fireEvent.input(el);
+      fireEvent.click(button("done"));
+      return sent("ek:git-rich-edit").at(-1)!;
+    };
+
+    expect(edit(rich[0]!, () => (rich[0]!.querySelector("p")!.textContent = "Other wording & more"))).toMatchObject({
+      newHtml: "<p>Other wording &amp; more</p>",
+      formattingChanged: false,
+    });
+    // Folge-Edit desselben Blocks: Vergleich gegen den vorherigen (kanonischen) Stand.
+    expect(edit(rich[0]!, () => (rich[0]!.querySelector("p")!.innerHTML = "Other <em>wording</em>"))).toMatchObject({
+      oldHtml: "<p>Other wording &amp; more</p>",
+      formattingChanged: true,
+    });
+    // Text in bestehenden Tags ändern: weiterhin nur Wortlaut.
+    expect(
+      edit(rich[1]!, () => (rich[1]!.querySelector("a")!.textContent = "our documentation")),
+    ).toMatchObject({ formattingChanged: false });
+    // Nur das Link-Ziel ändert sich: das ist Formatierung, kein Wortlaut.
+    fireEvent.click(rich[1]!);
+    selectText(rich[1]!, "documentation");
+    fireEvent.click(button("link"));
+    fireEvent.change(input, { target: { value: "/b" } });
+    fireEvent.submit(input.closest("form")!);
+    fireEvent.click(button("done"));
+    expect(sent("ek:git-rich-edit").at(-1)).toMatchObject({
+      newHtml: '<p>See <a href="/b">our documentation</a> today</p>',
+      newText: "See our documentation today",
+      formattingChanged: true,
+    });
+    // Gleiche Tags, aber der Text wandert aus dem <strong> heraus.
+    expect(
+      edit(rich[2]!, () => (rich[2]!.querySelector("p")!.innerHTML = "<strong>One bold</strong> word")),
+    ).toMatchObject({ formattingChanged: true });
+    // Absatz entfernt.
+    expect(edit(rich[3]!, () => rich[3]!.querySelector("p")!.remove())).toMatchObject({
+      newHtml: "<p>Second</p>",
+      formattingChanged: true,
+    });
+    for (const message of sent("ek:git-rich-edit")) expect(parseMessage(message)).toEqual(message);
   });
 
   it("normalisiert, was der Browser beim Editieren hinterlässt, und meldet nur Allowlist-Markup", () => {
