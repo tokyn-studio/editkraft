@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { annotateSource } from "./annotate";
+import { parse } from "@babel/parser";
+import { annotateSource, sectionsKey } from "./annotate";
 
 const FILE = "app/page.tsx";
 
@@ -72,7 +73,7 @@ describe("annotateSource", () => {
     expect(out.startsWith(`"use client";\n`)).toBe(true);
     expect(out).toContain(`const identity = <T,>(value: T): T => value;`);
     expect(out).toContain(`<ul data-ek-loc="components/List.tsx:7:9">`);
-    expect(out).toContain(`<li data-ek-loc="components/List.tsx:7:31" key={i.id}>`);
+    expect(out).toContain(`<li data-ek-loc="components/List.tsx:7:31" data-ek-list="components/List.tsx:7:20" data-ek-item="" data-ek-list-src="items" key={i.id}>`);
   });
 
   it("setzt das Attribut bei generischen Image-Komponenten hinter die Typargumente", () => {
@@ -248,5 +249,187 @@ describe("annotateSource", () => {
     expect(out.replace(/ data-ek-(loc|mixed)="[^"]*"/g, "")).toBe(big);
     // Vorher (Spleißen pro Einfügung) > 2 s; großzügige Grenze gegen CI-Schwankungen.
     expect(elapsed).toBeLessThan(1500);
+  });
+});
+
+describe("annotateSource – Listen (data-ek-list / data-ek-item)", () => {
+  const C = "src/components/Team.tsx";
+
+  it("Pfeilfunktion mit JSX-Ausdruck: Eintrag bekommt list, item und list-src", () => {
+    const code = `export const Team = () => <ul>{team.map((m) => <li key={m.id}>{m.name}</li>)}</ul>;`;
+    const out = annotateSource(code, C);
+    // Spalte = Position des Bezeichners `map`
+    const column = code.indexOf("map(");
+    expect(out).toContain(
+      `<li data-ek-loc="${C}:1:${code.indexOf("<li")}" data-ek-list="${C}:1:${column}" data-ek-item="" data-ek-list-src="team" key={m.id}>`,
+    );
+  });
+
+  it("Eintrag ohne eigenen Text (reiner Container) wird trotzdem markiert", () => {
+    const code = `const A = () => <div>{items.map((item, i) => (\n  <article key={i}>\n    <h3>{item.title}</h3>\n  </article>\n))}</div>;`;
+    const out = annotateSource(code, C);
+    expect(out).toContain(`<article data-ek-list="${C}:1:28" data-ek-item="" data-ek-list-src="items" key={i}>`);
+    expect(out).not.toContain(`<article data-ek-loc`);
+    expect(out.split("\n").length).toBe(code.split("\n").length);
+  });
+
+  it("Block mit einem einzigen return am Ende", () => {
+    const code = `const A = () => <ul>{data.team.map(function (m) {\n  const name = m.name;\n  return <li>{name}</li>;\n})}</ul>;`;
+    const out = annotateSource(code, C);
+    expect(out).toContain(`data-ek-list="${C}:1:31" data-ek-item="" data-ek-list-src="data.team">`);
+  });
+
+  it("Member-Ausdrücke mit Klammern; alles andere bekommt kein list-src", () => {
+    const src = (expr: string) => annotateSource(`const A = () => <ul>{${expr}.map((x) => <li>{x}</li>)}</ul>;`, C);
+    expect(src(`content["faq"]`)).toContain(`data-ek-list-src="content[&quot;faq&quot;]"`);
+    expect(src(`groups[0].items`)).toContain(`data-ek-list-src="groups[0].items"`);
+    for (const expr of [`getItems()`, `items.filter(Boolean)`, `data?.team`, `[1, 2]`, `items[i]`, `(a ?? b)`]) {
+      const out = src(expr);
+      expect(out, expr).toContain(`data-ek-item=""`);
+      expect(out, expr).not.toContain(`data-ek-list-src`);
+    }
+    expect(src("a".repeat(81))).not.toContain("data-ek-list-src");
+  });
+
+  it("bedingte Rückgaben, Fragmente und frühe returns werden übersprungen", () => {
+    const skipped = [
+      `items.map((x) => x.show ? <li>{x.t}</li> : null)`,
+      `items.map((x) => x.show && <li>{x.t}</li>)`,
+      `items.map((x) => <>{x.t}</>)`,
+      `items.map((x) => <Fragment key={x.id}><dt>{x.t}</dt><dd>{x.d}</dd></Fragment>)`,
+      `items.map((x) => <React.Fragment key={x.id}><dt>{x.t}</dt></React.Fragment>)`,
+      `items.map((x) => { if (!x.show) return null; return <li>{x.t}</li>; })`,
+      `items.map((x) => { if (x.a) { return <li>a</li>; } return <li>b</li>; })`,
+      `items.map((x) => { return x.show ? <li>{x.t}</li> : null; })`,
+      `items.map(async (x) => <li>{x.t}</li>)`,
+      `items.map(renderItem)`,
+      `items.flatMap((x) => <li>{x.t}</li>)`,
+      `items.forEach((x) => <li>{x.t}</li>)`,
+      `items["map"]((x) => <li>{x.t}</li>)`,
+      `items.map((x) => <li>{x.t}</li>).reverse()`,
+    ];
+    for (const expr of skipped) {
+      const out = annotateSource(`const A = () => <ul>{${expr}}</ul>;`, C);
+      expect(out, expr).not.toContain("data-ek-list");
+      expect(out, expr).not.toContain("data-ek-item");
+    }
+  });
+
+  it("ein return in einer verschachtelten Funktion zählt nicht als bedingte Rückgabe", () => {
+    const code = `const A = () => <ul>{items.map((x) => {\n  const label = () => { return x.t; };\n  return <li>{label()}</li>;\n})}</ul>;`;
+    expect(annotateSource(code, C)).toContain(`data-ek-item=""`);
+  });
+
+  it("nur als direktes JSX-Kind – nicht als Zwischenwert", () => {
+    const code = `const A = () => { const rows = items.map((x) => <li>{x}</li>); return <ul>{rows}</ul>; };`;
+    expect(annotateSource(code, C)).not.toContain("data-ek-list");
+  });
+
+  it("Komponenten nur mit Opt-in (handgeschriebenes data-ek-item); <Link> wie ein Host-Element", () => {
+    const plain = annotateSource(`const A = () => <ul>{team.map((m) => <Card key={m.id} member={m} />)}</ul>;`, C);
+    expect(plain).not.toContain("data-ek-list");
+    const opted = annotateSource(`const A = () => <ul>{team.map((m) => <Card data-ek-item key={m.id} member={m} />)}</ul>;`, C);
+    expect(opted).toContain(`<Card data-ek-list="${C}:1:26" data-ek-list-src="team" data-ek-item key={m.id}`);
+    expect(opted.match(/data-ek-item/g)).toHaveLength(1);
+    const link = annotateSource(`const A = () => <nav>{links.map((l) => <Link href={l.href}>{l.label}</Link>)}</nav>;`, C);
+    expect(link).toContain(`data-ek-list=`);
+    // unbekannte kleingeschriebene Tags (react-three-fiber) bleiben unberührt
+    expect(annotateSource(`const A = () => <group>{boxes.map((b) => <mesh key={b.id} />)}</group>;`, C)).not.toContain("data-ek");
+  });
+
+  it("verschachtelte maps: jede Ebene bekommt ihre eigene Position", () => {
+    const code = [
+      `const A = () => (`,
+      `  <div>`,
+      `    {groups.map((g) => (`,
+      `      <section key={g.id}>`,
+      `        <h2>{g.title}</h2>`,
+      `        <ul>{g.items.map((item) => <li key={item}>{item}</li>)}</ul>`,
+      `      </section>`,
+      `    ))}`,
+      `  </div>`,
+      `);`,
+    ].join("\n");
+    const out = annotateSource(code, C);
+    expect(out).toContain(`<section data-ek-list="${C}:3:12" data-ek-item="" data-ek-list-src="groups" key={g.id}>`);
+    expect(out).toContain(`data-ek-list="${C}:6:21" data-ek-item="" data-ek-list-src="g.items" key={item}>`);
+  });
+
+  it("innerhalb von <svg> wird nichts markiert; vorhandenes data-ek-list bleibt", () => {
+    expect(annotateSource(`const A = () => <svg>{dots.map((d) => <a key={d}>{d}</a>)}</svg>;`, C)).not.toContain("data-ek");
+    const own = `const A = () => <ul>{items.map((x) => <li data-ek-list="mine">{x}</li>)}</ul>;`;
+    expect(annotateSource(own, C).match(/data-ek-list=/g)).toHaveLength(1);
+  });
+
+  it("das Ergebnis bleibt parsebar und ändert keine Zeile", () => {
+    const code = `const A = () => (\n  <ul>\n    {content.faq.map((f) => (\n      <li key={f.q}>\n        <strong>{f.q}</strong>\n      </li>\n    ))}\n  </ul>\n);\n`;
+    const out = annotateSource(code, C);
+    expect(() => parse(out, { sourceType: "module", plugins: ["jsx", "typescript"] })).not.toThrow();
+    expect(out.split("\n").length).toBe(code.split("\n").length);
+  });
+});
+
+describe("annotateSource – Sektionen (data-ek-section / data-ek-section-list)", () => {
+  const PAGE = "src/app/page.tsx";
+  const page = [
+    `export default function Page() {`,
+    `  return (`,
+    `    <main className="page">`,
+    `      <Hero />`,
+    `      <section id="about">`,
+    `        <h2>About</h2>`,
+    `      </section>`,
+    `      {/* Kommentar */}`,
+    `      <Testimonials items={items} />`,
+    `    </main>`,
+    `  );`,
+    `}`,
+  ].join("\n");
+
+  it("<main> einer page-Datei: Container-Liste für alle Kinder, Attribut nur an Host-Elementen", () => {
+    const out = annotateSource(page, PAGE);
+    const key = sectionsKey([
+      { tag: "Hero", line: 4, column: 6 },
+      { tag: "section", line: 5, column: 6 },
+      { tag: "Testimonials", line: 9, column: 6 },
+    ]);
+    expect(out).toContain(`<main data-ek-section-list="${key};${PAGE};4:6,5:6,9:6" className="page">`);
+    expect(out).toContain(`<section data-ek-section="${PAGE}:5:6" id="about">`);
+    expect(out).toContain(`<Hero />`);
+    expect(out).toContain(`<Testimonials items={items} />`);
+    expect(out.split("\n").length).toBe(page.split("\n").length);
+  });
+
+  it("<main> in anderen Dateien bleibt unberührt – außer mit data-ek-sections", () => {
+    expect(annotateSource(page, "src/components/Layout.tsx")).not.toContain("data-ek-section");
+    expect(annotateSource(page, "src/app/layout.tsx")).not.toContain("data-ek-section");
+    const optIn = `const Home = () => <div data-ek-sections><Hero /><section><h2>A</h2></section></div>;`;
+    const out = annotateSource(optIn, "src/pages/Home.tsx");
+    expect(out).toContain(`<div data-ek-section-list="`);
+    expect(out).toContain(`;src/pages/Home.tsx;1:41,1:49" data-ek-sections>`);
+    expect(out).toContain(`<section data-ek-section="src/pages/Home.tsx:1:49">`);
+  });
+
+  it("Sektion mit eigenem Text trägt loc UND section; Listeneintrag als Sektion alle drei", () => {
+    const code = `export default function Page() {\n  return <main><p>Intro</p>{blocks.map((b) => <section key={b.id}>{b.text}</section>)}</main>;\n}`;
+    const out = annotateSource(code, "app/page.tsx");
+    expect(out).toContain(`<p data-ek-loc="app/page.tsx:2:15" data-ek-section="app/page.tsx:2:15">Intro</p>`);
+    // Kinder aus einer Expression sind keine Sektionen (nur 1 Eintrag in der Liste)
+    expect(out).toContain(`;app/page.tsx;2:15"`);
+    expect(out).toMatch(/<section data-ek-loc="[^"]+" data-ek-list="[^"]+" data-ek-item="" data-ek-list-src="blocks" key/);
+  });
+
+  it("leerer Container und Komponenten-Container bekommen nichts", () => {
+    expect(annotateSource(`export default () => <main>{children}</main>;`, PAGE)).not.toContain("data-ek-section");
+    expect(annotateSource(`const A = () => <Wrap data-ek-sections><Hero /></Wrap>;`, PAGE)).not.toContain("data-ek-section-list");
+  });
+
+  it("sectionsKey ist stabil und reagiert auf Reihenfolge", () => {
+    const a = { tag: "Hero", line: 4, column: 6 };
+    const b = { tag: "section", line: 5, column: 6 };
+    expect(sectionsKey([a, b])).toMatch(/^[0-9a-f]{8}$/);
+    expect(sectionsKey([a, b])).toBe(sectionsKey([{ ...a }, { ...b }]));
+    expect(sectionsKey([a, b])).not.toBe(sectionsKey([b, a]));
+    expect(sectionsKey([])).toBe("811c9dc5");
   });
 });
