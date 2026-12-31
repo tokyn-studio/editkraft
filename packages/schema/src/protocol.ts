@@ -395,7 +395,7 @@ export type EkGitListOpMessage = z.infer<typeof ekGitListOpMessage>;
  *  - `sectionLoc`: Position des Sektions-Elements im Quelltext der Seite.
  *  - `toIndex`: nur `move` – Zielposition unter den Sektionen.
  *  - `count`: Anzahl der Sektionen des Containers.
- *  - `sectionsKey` (optional): Prüfsumme über Tags und Positionen aller Sektionen
+ *  - `sectionsKey` (optional): Prüfsumme über Tags, Positionen und Quelltext aller Sektionen
  *    aus der Build-Annotation. Weicht sie vom Quelltext ab, ist die Vorschau
  *    veraltet und das Studio lehnt ab.
  *  - `files` (optional): Dateien, aus denen der sichtbare Inhalt der Sektion stammt

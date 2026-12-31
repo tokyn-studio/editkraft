@@ -95,7 +95,14 @@ export interface Structure {
 }
 
 /** `container` = Elternelement der Liste bzw. der Sektionen: Operationen darin bilden eine Kette. */
-type Undo = { el: HTMLElement; container: HTMLElement; lockKey: string; undo: () => void };
+type Undo = {
+  el: HTMLElement;
+  container: HTMLElement;
+  lockKey: string;
+  undo: () => void;
+  /** Nur Listen: der betroffene Eintrag und seine Texte zum Zeitpunkt der Operation. */
+  source?: { el: HTMLElement; texts: string };
+};
 type Step = Pick<Undo, "el" | "undo">;
 type SectionInfo = { loc: string; key: string; host: boolean };
 type ListTarget = { kind: "item"; el: HTMLElement };
@@ -137,6 +144,8 @@ export function createStructure(ctx: StructureContext): Structure {
   const undos = new Map<string, Undo>();
   // Kinder eines Containers vor der ersten lokalen Operation (= Reihenfolge im Quelltext).
   const sourceChildren = new Map<HTMLElement, ChildNode[]>();
+  // Beobachtet Container mit offener Vorschau: rendert die Seite sie neu, gilt die Vorschau nicht mehr.
+  const observers = new Map<HTMLElement, MutationObserver>();
   // Vom Studio als nicht änderbar gemeldete Listen/Sektionen (Position im Quelltext).
   const locked = new Set<string>();
   let enabled = false;
@@ -341,11 +350,17 @@ export function createStructure(ctx: StructureContext): Structure {
   /** Texte und Bilder eines Eintrags – stets die ORIGINALtexte (wie im Quelltext). */
   const fingerprint = (el: HTMLElement): { texts: string[]; images: string[] } => {
     const texts: string[] = [];
+    const mixed: string[] = [];
     const candidates = [el, ...Array.from(el.querySelectorAll<HTMLElement>(`[${LOC_ATTR}]`))];
     for (const node of candidates) {
       if (texts.length >= MAX_TEXTS) break;
       if (!node.hasAttribute(LOC_ATTR) || node instanceof HTMLImageElement) continue;
-      if (node.hasAttribute(RICH_ATTR) || node.hasAttribute(MIXED_ATTR) || node.closest(`[${RICH_ATTR}]`)) continue;
+      if (node.hasAttribute(RICH_ATTR) || node.closest(`[${RICH_ATTR}]`)) continue;
+      if (node.hasAttribute(MIXED_ATTR)) {
+        const value = clip(ctx.renderedText(node), MAX_TEXT);
+        if (value && node.children.length === 0 && mixed.length < MAX_TEXTS && !mixed.includes(value)) mixed.push(value);
+        continue;
+      }
       const original = ctx.originalText(node) ?? cloneOriginals.get(node) ?? null;
       if (original === null && !ctx.isSimpleText(node)) continue;
       const value = clip(original ?? ctx.renderedText(node), MAX_TEXT);
@@ -359,7 +374,9 @@ export function createStructure(ctx: StructureContext): Structure {
       if (!src || /^(data|blob):/i.test(src) || src.length > MAX_SRC) continue;
       if (!images.includes(src)) images.push(src);
     }
-    return { texts, images };
+    // Zusammengesetzte Texte (`{vorname} {nachname}`) nur, wenn sonst nichts den Eintrag belegt:
+    // enthalten sie berechnete Teile, könnte das Studio sie nicht erklären.
+    return { texts: texts.length > 0 ? texts : mixed, images };
   };
 
   /** Klon für die Vorschau: als Nur-Vorschau markiert, ohne doppelte `id`s. */
@@ -392,6 +409,54 @@ export function createStructure(ctx: StructureContext): Structure {
   /** Vor jeder lokalen Änderung: Reihenfolge des Containers festhalten. */
   const remember = (container: HTMLElement) => {
     if (!sourceChildren.has(container)) sourceChildren.set(container, Array.from(container.childNodes));
+    if (observers.has(container) || typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver((records) => reconcile(container, records));
+    observers.set(container, observer);
+    // Sektionen dürfen sich innen frei ändern (Slider, Zähler) – dort zählen nur die direkten Kinder.
+    observer.observe(container, { childList: true, ...(container.hasAttribute(SECTION_LIST_ATTR) ? {} : { subtree: true, characterData: true }) });
+  };
+
+  const forget = (container: HTMLElement) => {
+    sourceChildren.delete(container);
+    observers.get(container)?.disconnect();
+    observers.delete(container);
+  };
+
+  /** Eigene DOM-Änderungen sind keine der Seite. */
+  const own = (container: HTMLElement) => void observers.get(container)?.takeRecords();
+
+  /**
+   * Die Seite (React) hat einen Container mit offener Vorschau neu gerendert:
+   * Einträge kamen hinzu, fielen weg, oder derselbe Knoten zeigt jetzt einen
+   * anderen Eintrag. Unsere Vorschau passt dann nicht mehr – ganz zurücknehmen,
+   * statt Klone und Markierungen stehen zu lassen. Ob die im Studio noch offene
+   * Änderung zum Quelltext passt, prüft das Studio beim Speichern.
+   */
+  const reconcile = (container: HTMLElement, records: MutationRecord[]) => {
+    const open = Array.from(undos).filter(([, record]) => record.container === container);
+    if (destroyed || open.length === 0) return;
+    const rerendered = records.some((record) => record.type === "childList" && record.target === container);
+    const replaced = () =>
+      !ctx.busy() && open.some(([, { source }]) => source && JSON.stringify(fingerprint(source.el).texts) !== source.texts);
+    if (!rerendered && !replaced()) return;
+    const before = sourceChildren.get(container) ?? [];
+    for (const [editId, record] of open.reverse()) {
+      undos.delete(editId);
+      record.undo();
+    }
+    // Von der Seite neu eingefügte Knoten bleiben vor ihrem Nachfolger; die übrigen stehen wieder in ihrer Reihenfolge.
+    const groups: ChildNode[][] = [[]];
+    for (const node of Array.from(container.childNodes)) {
+      groups[groups.length - 1]!.push(node);
+      if (before.includes(node)) groups.push([]);
+    }
+    const tail = groups.pop()!;
+    const rank = (group: ChildNode[]) => before.indexOf(group[group.length - 1]!);
+    const ordered = [...groups.sort((a, b) => rank(a) - rank(b)).flat(), ...tail];
+    if (ordered.some((node, index) => container.childNodes[index] !== node)) container.append(...ordered);
+    forget(container);
+    hideBars();
+    ctx.notice(container, "The page changed, so your rearranging here is no longer shown");
   };
 
   const flash = (el: HTMLElement) => {
@@ -414,7 +479,9 @@ export function createStructure(ctx: StructureContext): Structure {
   ) => {
     const editId = ctx.newEditId();
     const listLoc = el.getAttribute(LIST_ATTR) ?? "";
-    undos.set(editId, { ...step, container: el.parentElement!, lockKey: listLoc });
+    const itemFingerprint = fingerprint(el);
+    undos.set(editId, { ...step, container: el.parentElement!, lockKey: listLoc, source: { el, texts: JSON.stringify(itemFingerprint.texts) } });
+    own(el.parentElement!);
     const src = el.getAttribute(LIST_SRC_ATTR);
     const label = listLabel(el);
     ctx.post(
@@ -426,11 +493,16 @@ export function createStructure(ctx: StructureContext): Structure {
         op,
         index,
         ...(toIndex === undefined ? {} : { toIndex }),
-        itemFingerprint: fingerprint(el),
+        itemFingerprint,
         count,
         ...(label ? { label } : {}),
       }),
     );
+  };
+
+  /** Verschieben zurücknehmen – aber nie einen Knoten wieder einsetzen, den die Seite inzwischen entfernt hat. */
+  const putBack = (el: HTMLElement, parent: HTMLElement, before: ChildNode | null) => () => {
+    if (el.parentNode === parent) parent.insertBefore(el, before && before.parentNode === parent ? before : null);
   };
 
   const moveItem = (el: HTMLElement, direction: -1 | 1) => {
@@ -447,7 +519,7 @@ export function createStructure(ctx: StructureContext): Structure {
       "move",
       index,
       items.length,
-      { el, undo: () => parent.insertBefore(el, before && before.parentNode === parent ? before : null) },
+      { el, undo: putBack(el, parent, before) },
       index + direction,
     );
     flash(el);
@@ -500,6 +572,7 @@ export function createStructure(ctx: StructureContext): Structure {
     if (!info) return;
     const editId = ctx.newEditId();
     undos.set(editId, { ...step, container: el.parentElement!, lockKey: info.loc });
+    own(el.parentElement!);
     const label = sectionLabel(el);
     const files = sectionFiles(el);
     ctx.post(
@@ -530,7 +603,7 @@ export function createStructure(ctx: StructureContext): Structure {
       el,
       "move",
       all.length,
-      { el, undo: () => parent.insertBefore(el, before && before.parentNode === parent ? before : null) },
+      { el, undo: putBack(el, parent, before) },
       index + direction,
     );
     flash(el);
@@ -842,8 +915,8 @@ export function createStructure(ctx: StructureContext): Structure {
       }
     }
     if (!Array.from(undos.values()).some((other) => other.container === record.container)) {
-      sourceChildren.delete(record.container);
-    }
+      forget(record.container);
+    } else own(record.container);
     if (item && (!item.isConnected || item.hasAttribute(REMOVED_ATTR))) hideBars();
     else {
       if (item) showItem(item);
@@ -903,6 +976,7 @@ export function createStructure(ctx: StructureContext): Structure {
         }
         undos.delete(editId);
       }
+      for (const container of Array.from(observers.keys())) forget(container);
       document.querySelectorAll(`[${GHOST_ATTR}]`).forEach((el) => el.removeAttribute(GHOST_ATTR));
       document.querySelectorAll(`[${TARGET_ATTR}]`).forEach((el) => el.removeAttribute(TARGET_ATTR));
       for (const bar of bars) bar.remove();

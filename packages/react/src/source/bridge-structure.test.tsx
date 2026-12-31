@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
+import { act, useState } from "react";
 import { render, cleanup, fireEvent } from "@testing-library/react";
 import { createMessage, parseMessage } from "@editkraft/schema";
 import { EditkraftSourceBridge } from "./bridge";
@@ -232,6 +232,89 @@ describe("Struktur: Listen", () => {
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(document.activeElement).toBe(launcher);
     expect(visible("section-up")).toBe(false);
+  });
+});
+
+describe("Struktur: die Seite rendert neu", () => {
+  let setTeam: (team: string[]) => void;
+  function Live({ byIndex = false }: { byIndex?: boolean }) {
+    const [team, set] = useState(["Ada", "Bob", "Cyd"]);
+    setTeam = set;
+    return (
+      <main>
+        <ul>
+          {team.map((name, i) => (
+            <li key={byIndex ? i : name} data-ek-list={LIST} data-ek-item="" data-ek-list-src="team">
+              <h3 data-ek-loc="src/components/Team.tsx:10:8">{name}</h3>
+            </li>
+          ))}
+        </ul>
+        <EditkraftSourceBridge studioOrigins={[STUDIO]} />
+      </main>
+    );
+  }
+  const live = (byIndex = false) => {
+    render(<Live byIndex={byIndex} />);
+    fromStudio(createMessage("ek:git-hello", {}));
+    fromStudio(createMessage("ek:git-structure", { enabled: true }));
+  };
+  const rerender = async (team: string[]) => {
+    await act(async () => setTeam(team));
+    await act(async () => {});
+  };
+
+  it("ein verschobener, von der Seite entfernter Eintrag kommt beim Zurücknehmen nicht wieder", async () => {
+    live();
+    over(item("Bob"));
+    fireEvent.click(button("item-up"));
+    act(() => setTeam(["Ada", "Cyd"]));
+    // Noch vor dem Aufräumen: die Rücknahme setzt den gelösten Knoten nicht wieder ein.
+    fromStudio(createMessage("ek:git-revert", { editId: sent("ek:git-list-op")[0].editId }));
+    expect(names()).toEqual(["Ada", "Cyd"]);
+    await rerender([]);
+    expect(names()).toEqual([]);
+  });
+
+  it("Klone verschwinden, neue Reihenfolge der Seite gilt", async () => {
+    live();
+    over(item("Bob"));
+    fireEvent.click(button("item-duplicate"));
+    await rerender(["Ada"]);
+    expect(names()).toEqual(["Ada"]);
+    await rerender(["Dan", "Ada", "Bob"]);
+    expect(names()).toEqual(["Dan", "Ada", "Bob"]);
+    over(item("Bob"));
+    fireEvent.click(button("item-up"));
+    await rerender(["Eve", "Dan", "Ada", "Bob"]);
+    expect(names()).toEqual(["Eve", "Dan", "Ada", "Bob"]);
+  });
+
+  it("derselbe Knoten zeigt einen anderen Eintrag (Index-Keys): Entfernen gilt nicht mehr", async () => {
+    live(true);
+    over(item("Ada"));
+    fireEvent.click(button("item-remove"));
+    await act(async () => {});
+    expect(names()).toEqual(["Bob", "Cyd"]);
+    await rerender(["Xia", "Yan", "Zoe"]);
+    expect(names()).toEqual(["Xia", "Yan", "Zoe"]);
+  });
+
+  it("zusammengesetzte Texte belegen den Eintrag, wenn es keinen einfachen gibt", () => {
+    render(
+      <ul>
+        {["Ada", "Bob"].map((name) => (
+          <li key={name} data-ek-loc="a.tsx:1:1" data-ek-mixed="1" data-ek-list={LIST} data-ek-item="">
+            {name} – {"Dev"}
+          </li>
+        ))}
+        <EditkraftSourceBridge studioOrigins={[STUDIO]} />
+      </ul>,
+    );
+    fromStudio(createMessage("ek:git-hello", {}));
+    fromStudio(createMessage("ek:git-structure", { enabled: true }));
+    over(document.querySelector("li")!);
+    fireEvent.click(button("item-down"));
+    expect(sent("ek:git-list-op")[0].itemFingerprint).toEqual({ texts: ["Ada – Dev"], images: [] });
   });
 });
 

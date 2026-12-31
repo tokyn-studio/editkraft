@@ -31,12 +31,17 @@ const LIST_SRC_MAX = 80;
 const LIST_SRC_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[(?:\d+|"[^"\\\]]*"|'[^'\\\]]*')\])*$/;
 
 /**
- * Prüfsumme über die Sektionen eines Containers (`tag@zeile:spalte`, mit `|`
- * verbunden): FNV-1a (32 Bit) als 8 Hex-Zeichen. Das Studio berechnet denselben
- * Wert aus dem aktuellen Quelltext – weicht er ab, ist die Vorschau veraltet.
+ * Prüfsumme über die Sektionen eines Containers (je Sektion Tag, Position und
+ * Prüfsumme des Quelltexts, mit `|` verbunden): FNV-1a (32 Bit) als 8 Hex-Zeichen.
+ * Das Studio berechnet denselben Wert aus dem aktuellen Quelltext – weicht er ab,
+ * ist die Vorschau veraltet. Der INHALT gehört dazu: zwei gleich hohe `<section>`s
+ * zu vertauschen ändert weder Tags noch Positionen.
  */
-export function sectionsKey(sections: readonly { tag: string; line: number; column: number }[]): string {
-  const text = sections.map((s) => `${s.tag}@${s.line}:${s.column}`).join("|");
+export function sectionsKey(sections: readonly { tag: string; line: number; column: number; source: string }[]): string {
+  return fnv1a(sections.map((s) => `${s.tag}@${s.line}:${s.column}#${fnv1a(s.source.replace(/\s+/g, " "))}`).join("|"));
+}
+
+function fnv1a(text: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
     hash ^= text.charCodeAt(i);
@@ -189,6 +194,12 @@ function jsxFullName(code: string, element: Node): string {
   return code.slice(name.start, name.end);
 }
 
+/** `page.tsx`/`.jsx`/`.js` unterhalb eines `app/`-Verzeichnisses – dieselbe Regel wie im Studio. */
+function isPageFile(path: string): boolean {
+  const segments = path.split("/");
+  return /^page\.(tsx|jsx|js)$/.test(segments[segments.length - 1] ?? "") && segments.slice(0, -1).includes("app");
+}
+
 function escapeAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 }
@@ -216,7 +227,7 @@ function escapeAttr(value: string): string {
  *    `content.faq`) zusätzlich `data-ek-list-src`. Nur Host-Elemente und `<Link>`;
  *    Komponenten nur mit von Hand geschriebenem `data-ek-item` (Opt-in). Nur
  *    Callbacks, die für JEDEN Eintrag genau ein JSX-Element liefern.
- *  - Direkte JSX-Element-Kinder von `<main>` in einer `page.tsx`/`page.jsx` – oder
+ *  - Direkte JSX-Element-Kinder von `<main>` in einer `page.tsx`/`.jsx`/`.js` unter `app/` – oder
  *    eines Elements mit `data-ek-sections` (beliebige Datei) – sind Sektionen:
  *    Host-Elemente bekommen `data-ek-section="<pfad>:<zeile>:<spalte>"`, der
  *    Container `data-ek-section-list` mit Prüfsumme und allen Positionen.
@@ -274,7 +285,7 @@ export function collectAnnotations(code: string, relPath: string): SourceAnnotat
   // vor dem betroffenen Element besucht.
   const extra = new Map<Node, string>();
   const addExtra = (element: Node, text: string) => extra.set(element, (extra.get(element) ?? "") + text);
-  const isPage = /(^|\/)page\.(tsx|jsx)$/.test(relPath.replace(/\\/g, "/"));
+  const isPage = isPageFile(relPath.replace(/\\/g, "/"));
 
   /** `{<ausdruck>.map(callback)}` direkt als JSX-Kind → Listeneintrag markieren. */
   const noteList = (call: Node, parent: Node | null) => {
@@ -319,7 +330,7 @@ export function collectAnnotations(code: string, relPath: string): SourceAnnotat
     if (sections.length === 0) return;
     const shape = sections.map((child) => {
       const { line, column } = (child.openingElement as Node).loc.start;
-      return { tag: jsxFullName(code, child), line, column };
+      return { tag: jsxFullName(code, child), line, column, source: code.slice(child.start, child.end) };
     });
     addExtra(
       container,

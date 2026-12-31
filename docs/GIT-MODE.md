@@ -279,7 +279,7 @@ slashes, line 1-based, column 0-based, both of the opening tag's `<`.
 | Elements with only element children — `<div><p>…</p></div>` | not annotated (the children are) |
 | Elements that already carry `data-ek-loc` | left alone |
 | The one element returned by an `items.map(…)` callback, when the call is a direct JSX child: host element or `<Link>` — or any component you marked with `data-ek-item` | `data-ek-list` (position of `map`), `data-ek-item`, and `data-ek-list-src` when the mapped expression is a plain name or property path |
-| Direct element children of `<main>` in a `page.tsx`/`page.jsx`, or of a host element you marked with `data-ek-sections` | `data-ek-section` on host children; `data-ek-section-list` on the container |
+| Direct element children of `<main>` in a `page.tsx`/`page.jsx`/`page.js` below `app/`, or of a host element you marked with `data-ek-sections` | `data-ek-section` on host children; `data-ek-section-list` on the container |
 
 Notes:
 
@@ -526,6 +526,19 @@ export function Team() {
 | property path into an object literal: `content.faq` | chains: `.filter()`, `.sort()`, `.slice()`, `??` fallbacks |
 | `as const`, `satisfies`, simple destructuring | arrays with `...spread`, `let`, arrays changed later (`push`, assignment) |
 | | a list inside an item of another list |
+| the array is only read elsewhere: `.map`, `.filter`, `.length`, `JSON.stringify` | the array is handed on: `<Slider items={team} />`, `sortByName(team)`, returned from a hook |
+| | single entries are addressed: `team[0]`, `team[active]`, `const [first] = team`, `other.map((o, i) => team[i])`, `typeof team` |
+
+The Studio checks every file that imports the array. Some lists allow only part
+of the actions:
+
+- **Duplicate / add** are refused when a changed value has to exist elsewhere:
+  `ICONS[m.id]`, an `id` typed as `"web" | "seo"`, `getIcon(m.id)`.
+- **Add** is refused for lists of image paths and when the code reads a fixed
+  entry of a nested list (`m.images[0]`).
+- **Remove** is refused when an entry is looked up with `team.find(…)`.
+- An array declared `as const` can only be reordered.
+- An item is only changed when a text or image of it occurs in no other item.
 
 How to write a list that can be edited:
 
@@ -533,6 +546,7 @@ How to write a list that can be edited:
   component that renders it. Do not sort or filter at render time.
 - Return exactly one element per item. If that element is your own component,
   add `data-ek-item` to it and pass unknown props on to its root element.
+- Look things up by a separate field (`ICONS[m.icon]`), not by `id`.
 - Give items a stable `id`, `key` or `slug`. Copies get a new one (`-2`, or the
   next number).
 - Use a key that stays unique when an item is duplicated: `key={m.id}`, not
@@ -548,7 +562,8 @@ removed. The file that holds the array must be inside the site's editable paths.
 
 ### Sections
 
-Sections are the direct element children of `<main>` in a `page.tsx`. For any
+Sections are the direct element children of `<main>` in a `page.tsx`, `page.jsx`
+or `page.js` below `app/`. For any
 other container, opt in with `data-ek-sections`:
 
 ```tsx
@@ -580,8 +595,10 @@ export function Home() {
 
   In the Studio preview, hidden sections stay visible but dimmed.
 
-- After a saved move, further section changes on that page have to wait for the
-  preview to rebuild.
+- After any saved list or section change, an undo or a restore, further section
+  changes have to wait for the preview to rebuild. The Studio compares the source
+  of all sections with the one the preview was built from and refuses if anything
+  but texts edited in the Studio differs.
 
 ## Message protocol
 
@@ -690,9 +707,10 @@ these fields.
   earlier operations that are not saved yet. For `add`, `index` is the last item,
   which serves as the template. Apply operations of one list in order.
 - `itemFingerprint: { texts, images }` holds up to 12 original texts and image
-  sources of the item. Check them against the array element at `index`.
-- `sectionsKey` is a checksum of the tags and positions of all sections at build
-  time. If it differs from the current source, the preview is out of date.
+  sources of the item. Texts assembled from parts are only included when the item
+  has no other text. Check them against the array element at `index`.
+- `sectionsKey` is a checksum of the tags, positions and source of all sections at
+  build time. If it differs from the current source, the preview is out of date.
 - `files` lists the source files of the section's visible content. A component
   carries no position in the DOM; use this to verify that the DOM element belongs
   to the component at `sectionLoc`.

@@ -389,9 +389,9 @@ describe("annotateSource – Sektionen (data-ek-section / data-ek-section-list)"
   it("<main> einer page-Datei: Container-Liste für alle Kinder, Attribut nur an Host-Elementen", () => {
     const out = annotateSource(page, PAGE);
     const key = sectionsKey([
-      { tag: "Hero", line: 4, column: 6 },
-      { tag: "section", line: 5, column: 6 },
-      { tag: "Testimonials", line: 9, column: 6 },
+      { tag: "Hero", line: 4, column: 6, source: "<Hero />" },
+      { tag: "section", line: 5, column: 6, source: page.slice(page.indexOf("<section"), page.indexOf("</section>") + 10) },
+      { tag: "Testimonials", line: 9, column: 6, source: "<Testimonials items={items} />" },
     ]);
     expect(out).toContain(`<main data-ek-section-list="${key};${PAGE};4:6,5:6,9:6" className="page">`);
     expect(out).toContain(`<section data-ek-section="${PAGE}:5:6" id="about">`);
@@ -425,11 +425,26 @@ describe("annotateSource – Sektionen (data-ek-section / data-ek-section-list)"
   });
 
   it("sectionsKey ist stabil und reagiert auf Reihenfolge", () => {
-    const a = { tag: "Hero", line: 4, column: 6 };
-    const b = { tag: "section", line: 5, column: 6 };
+    const a = { tag: "Hero", line: 4, column: 6, source: "<Hero />" };
+    const b = { tag: "section", line: 5, column: 6, source: "<section>B</section>" };
     expect(sectionsKey([a, b])).toMatch(/^[0-9a-f]{8}$/);
     expect(sectionsKey([a, b])).toBe(sectionsKey([{ ...a }, { ...b }]));
     expect(sectionsKey([a, b])).not.toBe(sectionsKey([b, a]));
     expect(sectionsKey([])).toBe("811c9dc5");
+  });
+
+  it("zwei gleich hohe Sektionen zu vertauschen ändert die Prüfsumme (gleiche Tags, gleiche Positionen)", () => {
+    const section = (name: string) => `      <section>\n        <h2>${name}</h2>\n      </section>\n`;
+    const keyOf = (...names: string[]) =>
+      /data-ek-section-list="([0-9a-f]{8});/.exec(annotateSource(`export default () => (\n  <main>\n${names.map(section).join("")}  </main>\n);\n`, PAGE))![1];
+    expect(keyOf("Prices", "Contact")).not.toBe(keyOf("Contact", "Prices"));
+    // Fester Referenzwert – das Studio (structure/sections.ts) berechnet denselben.
+    expect(annotateSource(`export const P = () => <main><Hero /><motion.section /></main>;`, PAGE)).toContain(`data-ek-section-list="6724a62c;`);
+  });
+
+  it("Seiten-Dateien wie im Studio: page.tsx/.jsx/.js, aber nur unter app/", () => {
+    const code = `export default function P() { return <main><section><h1>x</h1></section></main>; }`;
+    for (const path of ["app/page.js", "src/app/(site)/page.jsx", "apps/web/app/page.tsx"]) expect(annotateSource(code, path), path).toContain("data-ek-section-list");
+    for (const path of ["src/components/page.tsx", "page.tsx", "app/page.ts", "app/page.mdx"]) expect(annotateSource(code, path), path).not.toContain("data-ek-section");
   });
 });
