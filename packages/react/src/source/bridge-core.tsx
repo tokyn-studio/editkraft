@@ -35,6 +35,8 @@ const UI_ATTR = "data-ek-git-ui";
 // Temporärer `<span>` um den Text eines Elements mit dekorativen Kindern (Icon +
 // Text): nur er wird contenteditable, das Icon bleibt unantastbar.
 const WRAP_ATTR = "data-ek-git-wrap";
+// Höchster z-index, den Browser akzeptieren (32-Bit-Integer).
+const TOP_Z = "2147483647";
 const SESSION_KEY = GIT_SESSION_KEY;
 // Vom Studio als "nicht im Quelltext auffindbar" gemeldet (ek:git-mark-unresolvable);
 // der Wert ist der gemeldete Grund.
@@ -412,7 +414,7 @@ function queryState(command: string): boolean {
  * Buttons nehmen dem Block den Fokus nicht weg (mousedown wird unterdrückt),
  * damit die Textauswahl erhalten bleibt.
  */
-function createRichToolbar(handlers: {
+function createRichToolbar(mount: HTMLElement, handlers: {
   /** Führt die Aktion aus; ein String ist eine Fehlermeldung (Link). */
   command: (command: RichCommand, value?: string) => string | null;
   done: () => void;
@@ -427,7 +429,7 @@ function createRichToolbar(handlers: {
   root.setAttribute("role", "toolbar");
   root.setAttribute("aria-label", "Text formatting");
   root.style.cssText =
-    "display:none;position:fixed;z-index:2147483647;box-sizing:border-box;max-width:calc(100vw - 8px);" +
+    `display:none;position:fixed;z-index:${TOP_Z};pointer-events:auto;box-sizing:border-box;max-width:calc(100vw - 8px);` +
     "padding:4px;border:1px solid #d1d5db;border-radius:8px;background:#fff;color:#111827;" +
     "box-shadow:0 4px 16px rgba(0,0,0,.16);font:500 13px/28px system-ui,sans-serif;text-align:left";
 
@@ -473,7 +475,7 @@ function createRichToolbar(handlers: {
   error.setAttribute("role", "alert");
   error.style.cssText = "display:none;padding:2px 4px 0;color:#b91c1c;font:400 12px/18px system-ui,sans-serif";
   root.append(row, form, error);
-  document.body.appendChild(root);
+  mount.appendChild(root);
 
   // Auswahl im Block, solange das Link-Feld den Fokus hat.
   let savedRange: Range | null = null;
@@ -677,6 +679,10 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   let toolbar: RichToolbar | null = null;
   let hovered: HTMLElement | null = null;
   let styleEl: HTMLStyleElement | null = null;
+  // Eigene UI (Pill, Toolbar) lebt in EINEM Container – im Top-Layer (Popover-API),
+  // wo verfügbar; sonst mit höchstem z-index direkt unter <html>.
+  let layer: HTMLElement | null = null;
+  let layerIsPopover = false;
   let scrollFrame: number | null = null;
   let pill: HTMLButtonElement | null = null;
   let pillTarget: Hit | null = null;
@@ -772,6 +778,22 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     }
   };
 
+  /**
+   * Hebt den UI-Container an die Spitze des Top-Layers: Top-Layer-Elemente stapeln
+   * in der Reihenfolge ihres Öffnens, ein später geöffnetes Popover/Dialog der
+   * Seite (Cookie-Banner) läge sonst über der Pill. Nur aufrufen, wenn der Fokus
+   * nicht in der eigenen UI liegt (Schließen könnte ihn sonst verschieben).
+   */
+  const raiseLayer = () => {
+    if (!layer || !layerIsPopover) return;
+    try {
+      layer.hidePopover();
+      layer.showPopover();
+    } catch {
+      // Zustand unklar (z. B. vom Dokument gelöst): beim nächsten Mal erneut versuchen
+    }
+  };
+
   const hidePill = () => {
     if (pillTimer) clearTimeout(pillTimer);
     pillTimer = null;
@@ -786,6 +808,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     if (!pill) return;
     if (pillTimer) clearTimeout(pillTimer);
     pillTimer = null;
+    // Neu eingeblendet: über inzwischen geöffnete Overlays der Seite heben.
+    if (pill.style.display === "none") raiseLayer();
     pillTarget = hit;
     const rect = hit.el.getBoundingClientRect();
     pill.textContent =
@@ -1160,6 +1184,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     if (rich) finishRich(true);
     setHover(null);
     hidePill();
+    // Vor dem Fokussieren: die Toolbar soll über Overlays der Seite liegen.
+    raiseLayer();
     // Markup VOR jeder Änderung festhalten: beim ersten Edit exakt das vom Server
     // gelieferte innerHTML, danach das zuletzt gemeldete (kanonische) Markup.
     const oldHtml = richCurrent.get(el) ?? el.innerHTML;
@@ -1326,15 +1352,37 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
         `[${HOVER_ATTR}="image"]{cursor:pointer!important}`;
       document.head.appendChild(styleEl);
 
+      // Container der eigenen UI: 0×0 groß und ohne Pointer-Events – er fängt nie
+      // einen Klick ab; nur Pill/Toolbar darin reagieren. Direkt unter <html>,
+      // damit kein Stacking-Context/Transform von <body> ihn einsperrt. Die
+      // Inline-Styles überschreiben zugleich die UA-Styles für [popover].
+      layer = document.createElement("div");
+      layer.setAttribute(UI_ATTR, "layer");
+      layer.style.cssText =
+        `position:fixed;top:0;left:0;right:auto;bottom:auto;width:0;height:0;margin:0;padding:0;border:0;` +
+        `background:transparent;overflow:visible;pointer-events:none;isolation:isolate;z-index:${TOP_Z}`;
+      document.documentElement.appendChild(layer);
+      layerIsPopover = false;
+      if (typeof layer.showPopover === "function") {
+        try {
+          // "manual": kein Light-Dismiss, schließt keine Popover der Seite.
+          layer.setAttribute("popover", "manual");
+          layer.showPopover();
+          layerIsPopover = true;
+        } catch {
+          layer.removeAttribute("popover"); // Fallback: z-index
+        }
+      }
+
       pill = document.createElement("button");
       pill.type = "button";
       pill.setAttribute(UI_ATTR, "");
       pill.style.cssText =
-        `display:none;position:fixed;z-index:2147483647;margin:0;padding:2px 8px;border:0;` +
+        `display:none;position:fixed;z-index:${TOP_Z};margin:0;padding:2px 8px;border:0;` +
         `border-radius:4px 4px 0 0;background:${ACCENT};color:#fff;font:500 12px/20px system-ui,sans-serif;` +
         `cursor:pointer;white-space:nowrap`;
-      document.body.appendChild(pill);
-      toolbar = createRichToolbar({
+      layer.appendChild(pill);
+      toolbar = createRichToolbar(layer, {
         command: richCommand,
         done: () => finishRich(true),
         leave: (to) => {
@@ -1571,6 +1619,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
         .forEach((el) => el.removeAttribute(UNRESOLVABLE_ATTR));
       styleEl?.remove();
       pill?.remove();
+      layer?.remove();
+      layer = null;
       studioOrigin = null;
     },
   };
