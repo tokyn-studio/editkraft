@@ -1,6 +1,6 @@
 {
   "name": "editkraft",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "editkraft CLI for classic mode: init, doctor, scan and update for Next.js projects that keep editable content in Supabase.",
   "keywords": [
     "editkraft",

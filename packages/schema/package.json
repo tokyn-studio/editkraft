@@ -1,6 +1,6 @@
 {
   "name": "@editkraft/schema",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Shared contract for editkraft: the Studio-to-site postMessage protocol (git mode) and the block tree format, field primitives and Zod schemas (classic mode).",
   "keywords": [
     "editkraft",
