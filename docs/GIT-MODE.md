@@ -329,7 +329,48 @@ Editing behaviour:
   `<strong>` is editable, the `<p>` is not (that is formatted text). Editing
   uses `contenteditable="plaintext-only"`; the whole text is selected on start,
   <kbd>Enter</kbd> or blur commits, <kbd>Esc</kbd> cancels, paste is reduced to
-  plain text.
+  plain text on one line.
+- **Text derivation.** `oldText` and `newText` come from the same function,
+  which reads the DOM structure only — text nodes and `<br>`, never
+  `innerText` (that depends on layout: per-character block or flex children
+  would yield one line per character). Whitespace, including line breaks and
+  `&nbsp;`, is collapsed to single spaces, so neither text ever contains a
+  newline. An element separates words only when its tag is a block (`<div>`,
+  `<p>`, … — how browsers wrap lines) and it does not flow inline per CSS;
+  `<span>`, `<b>`, `<font>` never separate, whatever their `display`.
+  - **Single-line elements stay single-line.** In an element without a `<br>`,
+    <kbd>Shift</kbd>+<kbd>Enter</kbd> does nothing, `insertParagraph` /
+    `insertLineBreak` input (virtual keyboards, IME, automation) is rejected,
+    and pasted, dropped or inserted text has its line breaks and tabs turned
+    into spaces. Elements that already contain a `<br>` keep
+    <kbd>Shift</kbd>+<kbd>Enter</kbd>.
+  - **Leftovers are cleaned up.** If the browser left elements in the edited
+    text (`<div>` lines), the element shows exactly the reported `newText` as
+    one text node after the commit.
+  - **Sanity check before sending.** If the new text has more than two
+    consecutive line breaks in the DOM, a whitespace share that exploded
+    (`H e l l o w o r l d`), or every character on its own while foreign
+    elements sit in the edited text — and the old text did not — the DOM was
+    taken apart during the edit (animation library, re-render). Nothing is
+    sent, the element is restored, and a short notice appears next to it:
+    "Couldn't read this text. Please try again." The thresholds are the ones
+    the Studio applies to `newText` on its side.
+- **Split text.** Libraries such as GSAP SplitText or "stagger letters"
+  components wrap characters or words in elements at runtime
+  (`<h1><span>H</span><span>i</span></h1>`). Such an element is editable when
+  every non-decorative element child is a bare wrapper: a `<span>` or `<div>`
+  that flows inline, has no `data-ek-loc` of its own (spans written in the
+  source with literal text are annotated; these are not) and contains only
+  text or further such wrappers (three levels: lines are excluded because
+  they are block-level and depend on layout). Its text is the concatenation
+  of the wrappers' text. While editing, the wrappers are replaced by one text
+  node holding that text; cancel and `ek:git-revert` put the original
+  wrapper nodes back, a commit keeps the flat text until the preview reloads.
+  The Studio still has to find `oldText` in the source — if the wrappers did
+  not come from one literal, it answers with `ek:git-mark-unresolvable`.
+  Everything else with element children (formatting such as `<strong>`,
+  block-level line wrappers, wrappers that are flex or grid items, annotated
+  children) is not editable as plain text.
 - **Text next to an icon.** Decorative children do not make an element
   "complex": `<svg>`, `<img>`, anything with `aria-hidden="true"`, and empty
   `<i>` / `<span>` elements (icon fonts, CSS icons). They may stand before
@@ -465,12 +506,16 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-get-scroll` | Studio → site | — | Ask for the scroll position. Answered with `ek:git-scroll`. |
 | `ek:git-scroll` | site → Studio | `x`, `y` | `window.scrollX` / `window.scrollY` in CSS pixels. |
 | `ek:git-set-scroll` | Studio → site | `x`, `y` | Scroll there: clamped to the document size, no animation, repeated on the next two animation frames. |
+| `ek:git-key` | site → Studio | `key` | <kbd>Esc</kbd> was pressed inside the page while no edit was in progress. |
 
 Field notes:
 
 - `loc` is the `data-ek-loc` value, or `null` when the element has none.
-- `oldText` / `newText` are the rendered text with whitespace collapsed,
-  without decorative children (icons, `aria-hidden` content).
+- `oldText` / `newText` are the element's text read from the DOM structure
+  (text nodes and `<br>`, see "Text derivation") with whitespace collapsed,
+  without decorative children (icons, `aria-hidden` content). They never
+  contain line breaks. An edit whose new text fails the bridge's sanity check
+  is not sent at all.
 - `occurrence: { index, total }` — zero-based position of the element among
   all annotated simple-text elements on the page with the same original text.
 - `context: { before, after }` — original text (max. 80 characters) of the
@@ -507,6 +552,17 @@ Field notes:
 
 - `x`, `y` are finite numbers (no `NaN`, no `Infinity`); anything else is
   dropped. Negative or too large values are clamped by the bridge.
+
+`ek:git-key`:
+
+- `key` is always `"Escape"`; other values are rejected by the schema. Focus
+  is inside the iframe while someone works in the preview, so the Studio would
+  never see the key otherwise — use it to close a panel or dialog.
+- Sent once per key press (no auto-repeat, not during an IME composition) and
+  only after the handshake. While a text or formatted edit is open — including
+  focus in the formatting toolbar — <kbd>Esc</kbd> cancels that edit and is
+  **not** forwarded. The bridge does not call `preventDefault()`: the page's
+  own <kbd>Esc</kbd> handling (closing a menu) keeps working.
 
 `ek:git-mark-unresolvable`:
 
