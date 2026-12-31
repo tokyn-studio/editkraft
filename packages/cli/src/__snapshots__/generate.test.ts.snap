@@ -596,6 +596,12 @@ create policy "ek public reads published collection items"
 alter table public.ek_collection_items
   add column if not exists meta jsonb not null default '{}'::jsonb;
 
+-- meta is public (like ek_pages.meta). Where editkraft_collection_item_draft_privacy
+-- already ran, anon/authenticated only hold COLUMN-level grants, and a column
+-- added afterwards is not covered by them — so grant it here. Harmless where the
+-- table-level grant still exists; safe to re-run.
+grant select (meta) on public.ek_collection_items to anon, authenticated;
+
 -- ---------------------------------------------------------------------------
 -- ek_collection_item_versions (append-only; every save is a new version).
 -- Studio-internal only — the public renderer reads published_data directly,

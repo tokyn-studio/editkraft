@@ -285,9 +285,37 @@ async function withMetaFallback<T>(
 ): Promise<QueryResult<T>> {
   const result = await run(COLLECTION_ITEM_SELECT);
   if (result.error && (isMissingMetaColumn(result.error) || isPermissionDenied(result.error))) {
-    return run(COLLECTION_ITEM_SELECT_LEGACY);
+    const denied = isPermissionDenied(result.error);
+    const legacy = await run(COLLECTION_ITEM_SELECT_LEGACY);
+    // Nur wenn es OHNE `meta` klappt, lag es an der fehlenden Spaltenfreigabe.
+    if (denied && !legacy.error) warnMetaNotGranted();
+    return legacy;
   }
   return result;
+}
+
+let warnedMetaNotGranted = false;
+
+/**
+ * Einmal pro Prozess: `meta` ist für die öffentliche Rolle nicht lesbar, die
+ * Items kommen deshalb mit leerem `meta` (ohne SEO-Titel/-Beschreibung). Ohne
+ * diesen Hinweis bliebe das unbemerkt.
+ */
+function warnMetaNotGranted(): void {
+  if (warnedMetaNotGranted) return;
+  warnedMetaNotGranted = true;
+  console.warn(
+    "[editkraft] ek_collection_items.meta is not readable with the public (anon) key, so collection " +
+      "items load with an empty `meta` (no SEO title/description). The draft-privacy migration ran " +
+      "before the item-history migration. Fix: re-run the editkraft migrations (the " +
+      "`editkraft_collection_item_history` migration grants the column), or run " +
+      "`grant select (meta) on public.ek_collection_items to anon, authenticated;`.",
+  );
+}
+
+/** Nur für Tests: setzt den Einmal-Hinweis zurück. */
+export function _resetCollectionWarnings(): void {
+  warnedMetaNotGranted = false;
 }
 
 function isMissingMetaColumn(error: { code?: string; message: string }): boolean {
@@ -296,8 +324,9 @@ function isMissingMetaColumn(error: { code?: string; message: string }): boolean
 
 /**
  * 42501: `meta` existiert, ist für anon aber (noch) nicht freigegeben — die
- * Draft-Privacy-Migration lief vor der History-Migration. Ohne `meta` erneut
- * versuchen; schlägt auch das fehl, kommt der Fehler normal beim Aufrufer an.
+ * Draft-Privacy-Migration lief vor einer History-Migration, die die Spalte noch
+ * nicht selbst freigab. Ohne `meta` erneut versuchen (mit einmaliger Warnung);
+ * schlägt auch das fehl, kommt der Fehler normal beim Aufrufer an.
  */
 function isPermissionDenied(error: { code?: string; message: string }): boolean {
   return error.code === "42501";

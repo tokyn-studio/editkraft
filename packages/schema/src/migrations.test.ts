@@ -99,6 +99,18 @@ describe("collectionItemHistoryMigration", () => {
     expect(sql).not.toMatch(/grant .*ek_collection_item_versions.*to authenticated/i);
   });
 
+  it("gibt meta selbst für anon/authenticated frei (Reihenfolge zur Privacy-Migration egal)", () => {
+    const sql = collectionItemHistoryMigration();
+    const grant = "grant select (meta) on public.ek_collection_items to anon, authenticated;";
+    expect(sql).toContain(grant);
+    // Erst die Spalte anlegen, dann freigeben.
+    expect(sql.indexOf("add column if not exists meta")).toBeLessThan(sql.indexOf(grant));
+    // Nur diese eine Spalte – kein Tabellen-Grant, nie draft_data.
+    expect(sql).not.toMatch(/grant\s+(select|all)\s+on\s+public\.ek_collection_items\s+to\s+(anon|authenticated)/i);
+    expect(sql).not.toContain("draft_data");
+    expect(COLLECTION_ITEM_PUBLIC_COLUMNS).toContain("meta");
+  });
+
   it("ist Teil der ekMigrations-Liste, direkt nach den Collections", () => {
     const migrations = ekMigrations();
     expect(migrations[5]).toEqual({

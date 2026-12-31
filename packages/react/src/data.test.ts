@@ -14,6 +14,7 @@ import {
   globalsTag,
   collectionTag,
   getAlternateLocales,
+  _resetCollectionWarnings,
 } from "./data";
 import { EditkraftSchemaError, EditkraftError } from "./errors";
 
@@ -970,6 +971,35 @@ describe("Collections — Spalten-Grant (draft_data ist für anon nicht lesbar)"
     expect(item?.data.title).toBe("Hallo Welt");
     expect(item?.meta).toEqual({});
     expect((await getCollection(supabase, "blog", { locale: "de" })).length).toBeGreaterThan(0);
+  });
+
+  it("meta nicht freigegeben: warnt genau einmal statt still ein leeres meta zu liefern", async () => {
+    _resetCollectionWarnings();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // Mit Freigabe: kein Hinweis.
+      await getCollection(anonDb(), "blog", { locale: "de" });
+      expect(warn).not.toHaveBeenCalled();
+
+      const supabase = anonDb({ metaGranted: false });
+      await getCollectionItem(supabase, "blog", "hello-world", { locale: "de" });
+      await getCollection(supabase, "blog", { locale: "de" });
+      await getCollectionItem(supabase, "blog", "hello-world", { locale: "de" });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]![0])).toMatch(/ek_collection_items\.meta is not readable/);
+      expect(String(warn.mock.calls[0]![0])).toContain(
+        "grant select (meta) on public.ek_collection_items to anon, authenticated;",
+      );
+
+      // Ein anderer 42501 (z. B. Sortieren nach draft_data) ist kein meta-Problem: kein Hinweis.
+      _resetCollectionWarnings();
+      warn.mockClear();
+      await expect(getCollection(anonDb(), "blog", { order: { column: "draft_data" } })).rejects.toThrow();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      _resetCollectionWarnings();
+    }
   });
 
   it("ein Sortieren nach draft_data scheitert sichtbar statt Drafts preiszugeben", async () => {

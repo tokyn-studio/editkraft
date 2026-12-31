@@ -362,7 +362,10 @@ create policy "ek public reads published collection items"
  * `meta` is a plain, unversioned column (like `ek_pages.meta`): editing it
  * takes effect immediately, independent of draft/publish state, and is
  * covered by the existing "ek public reads published collection items"
- * policy on `ek_collection_items` (no new grant needed for the column).
+ * policy on `ek_collection_items`. The migration grants `select (meta)` to
+ * anon/authenticated itself: if `editkraft_collection_item_draft_privacy` ran
+ * FIRST, those roles only hold column-level grants and would otherwise get
+ * 42501 on the new column (the loader then falls back to an empty `meta`).
  *
  * `ek_collection_item_versions` is Studio-internal editorial history only —
  * unlike pages, the public renderer reads collection items from the
@@ -383,6 +386,12 @@ export function collectionItemHistoryMigration(): string {
 -- ---------------------------------------------------------------------------
 alter table public.ek_collection_items
   add column if not exists meta jsonb not null default '{}'::jsonb;
+
+-- meta is public (like ek_pages.meta). Where editkraft_collection_item_draft_privacy
+-- already ran, anon/authenticated only hold COLUMN-level grants, and a column
+-- added afterwards is not covered by them — so grant it here. Harmless where the
+-- table-level grant still exists; safe to re-run.
+grant select (meta) on public.ek_collection_items to anon, authenticated;
 
 -- ---------------------------------------------------------------------------
 -- ek_collection_item_versions (append-only; every save is a new version).
@@ -439,8 +448,9 @@ export const COLLECTION_ITEM_PUBLIC_COLUMNS = [
  * never reach installations that already ran it. Idempotent and safe on
  * existing databases: no data is touched; the column list is intersected with
  * the columns that actually exist (so it also runs where `meta` from
- * `editkraft_collection_item_history` is missing), and re-running it yields
- * the same privileges.
+ * `editkraft_collection_item_history` is missing — that migration then grants
+ * its own column when it runs later), and re-running it yields the same
+ * privileges. The two migrations are therefore order-independent.
  */
 export function collectionItemDraftPrivacyMigration(): string {
   const columns = COLLECTION_ITEM_PUBLIC_COLUMNS.map((column) => `'${column}'`).join(", ");
