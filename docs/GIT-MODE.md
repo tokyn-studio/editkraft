@@ -278,6 +278,8 @@ slashes, line 1-based, column 0-based, both of the opening tag's `<`.
 | `html`, `head`, `body`, `title`, `meta`, `link`, `base`, `script`, `style`, `noscript`, `template` | never annotated |
 | Elements with only element children — `<div><p>…</p></div>` | not annotated (the children are) |
 | Elements that already carry `data-ek-loc` | left alone |
+| The one element returned by an `items.map(…)` callback, when the call is a direct JSX child: host element or `<Link>` — or any component you marked with `data-ek-item` | `data-ek-list` (position of `map`), `data-ek-item`, and `data-ek-list-src` when the mapped expression is a plain name or property path |
+| Direct element children of `<main>` in a `page.tsx`/`page.jsx`/`page.js` below `app/`, or of a host element you marked with `data-ek-sections` | `data-ek-section` on host children; `data-ek-section-list` on the container |
 
 Notes:
 
@@ -486,6 +488,132 @@ in a content file. They are editable, conservatively:
   the server before it writes to the repository. `RICH_HTML_ALLOWLIST` and
   `isSafeRichHref` are exported alongside.
 
+## Lists and sections
+
+Editors can also change the structure of a page, but only where the source
+proves what the change means. Everything else is refused with a reason; the
+Studio never guesses.
+
+The tools are **off by default**. They appear on hover once the Studio sends
+`ek:git-structure { enabled: true }`, which it does for owners and admins, and
+for invited editors only if "Change lists and sections" is switched on for the
+site.
+
+### List items
+
+An item of a list can be moved, duplicated, removed or added when the list is
+rendered with `.map(…)` from an array **literal**:
+
+```tsx
+// content/team.ts
+export const team = [
+  { id: "anna", name: "Anna", role: "Design" },
+  { id: "ben", name: "Ben", role: "Code" },
+];
+
+// components/Team.tsx
+import { team } from "@/content/team";
+
+export function Team() {
+  return <ul>{team.map((m) => <li key={m.id}>{m.name}</li>)}</ul>;
+}
+```
+
+| Works | Refused |
+| --- | --- |
+| `const` array in the same file | the array arrives as a function parameter, or as a prop that does not meet the conditions below |
+| import from a `.ts`/`.js` module or a `.json` file (also through an `index.ts`) | function calls, `fetch`, `useState` |
+| property path into an object literal: `content.faq` | chains: `.filter()`, `.sort()`, `.slice()`, `??` fallbacks |
+| `as const`, `satisfies`, simple destructuring | arrays with `...spread`, `let`, arrays changed later (`push`, assignment) |
+| | a list inside an item of another list |
+| the array is only read elsewhere: `.map`, `.filter`, `.length`, `JSON.stringify` | the array is handed on: `<Slider items={team} />`, `sortByName(team)`, returned from a hook |
+| | single entries are addressed: `team[0]`, `team[active]`, `const [first] = team`, `other.map((o, i) => team[i])`, `typeof team` |
+
+An array passed as a prop (`<Team items={team} />`) is followed to the place that
+passes it when all of this holds:
+
+- The component is only ever used as static JSX: no `{...props}` spread, no
+  component registry (`SECTIONS[type]`), not passed around as a value.
+- The prop has no default value and the component only reads it.
+- Every array passed to it meets the rules above. With several callers, the item
+  needs a text that occurs in only one of their arrays.
+
+The Studio checks every file that imports the array, and refuses when it cannot
+rule out another use, for example an `import()` with a computed path. Some lists allow only part
+of the actions:
+
+- **Duplicate / add** are refused when a changed value has to exist elsewhere:
+  `ICONS[m.id]`, an `id` typed as `"web" | "seo"`, `getIcon(m.id)`. A value passed
+  to a component (`<Icon id={m.id} />`) counts as such a lookup unless the
+  component's own code only displays it.
+- Items written as tuples (`["Title", "Text"]`) can be duplicated or added when
+  their elements are plain strings.
+- **Add** is refused for lists of image paths and when the code reads a fixed
+  entry of a nested list (`m.images[0]`).
+- **Remove** is refused when an entry is looked up with `team.find(…)`.
+- An array declared `as const` can only be reordered.
+- An item is only changed when a text or image of it occurs in no other item.
+
+How to write a list that can be edited:
+
+- Keep the data in a content file and call `.map` on it directly in the
+  component that renders it. Do not sort or filter at render time.
+- Return exactly one element per item. If that element is your own component,
+  add `data-ek-item` to it and pass unknown props on to its root element.
+- Look things up by a separate field (`ICONS[m.icon]`), not by `id`.
+- Give items a stable `id`, `key` or `slug`. Copies get a new one (`-2`, or the
+  next number).
+- Use a key that stays unique when an item is duplicated: `key={m.id}`, not
+  `key={m.name}`.
+
+What is written: a move swaps the source text of the items; a copy repeats the
+item's source; **a new item has the shape of the last one**. Visible texts
+become "New item" and nested lists are empty. Numbers, images, links, icons,
+categories and contact details keep the values of the last item, because a
+placeholder there would break links or types. Comments directly above an item
+or at the end of its line move with it. The last remaining item cannot be
+removed. The file that holds the array must be inside the site's editable paths.
+
+### Sections
+
+Sections are the direct element children of `<main>` in a `page.tsx`, `page.jsx`
+or `page.js` below `app/`. For any
+other container, opt in with `data-ek-sections`:
+
+```tsx
+export function Home() {
+  return (
+    <div data-ek-sections>
+      <Hero />
+      <section>…</section>
+    </div>
+  );
+}
+```
+
+- **Move** works when there are only elements between the old and the new
+  position. A condition (`{show && <Promo />}`), a comment, text or a fragment in
+  between blocks it. A component can be moved when its file is recognised in the
+  rendered page.
+- **Hide / show** works for host elements (`<section>`, `<div>` …) only: it adds
+  or removes `hidden data-ek-hidden="true"`. Components cannot be hidden, because
+  they may not pass the attribute on; wrap them in a `<section>` if editors
+  should be able to hide them. Elements with a `hidden` attribute of your own are
+  left alone.
+- A class that sets `display` (Tailwind v3 `flex`, `grid` …) overrides `hidden`
+  on the live site. Add this rule once if your sections use such classes:
+
+  ```css
+  [data-ek-hidden="true"] { display: none !important; }
+  ```
+
+  In the Studio preview, hidden sections stay visible but dimmed.
+
+- After any saved list or section change, an undo or a restore, further section
+  changes have to wait for the preview to rebuild. The Studio compares the source
+  of all sections with the one the preview was built from and refuses if anything
+  but texts edited in the Studio differs.
+
 ## Message protocol
 
 Defined in [`packages/schema/src/protocol.ts`](../packages/schema/src/protocol.ts)
@@ -507,6 +635,11 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-scroll` | site → Studio | `x`, `y` | `window.scrollX` / `window.scrollY` in CSS pixels. |
 | `ek:git-set-scroll` | Studio → site | `x`, `y` | Scroll there: clamped to the document size, no animation, repeated on the next two animation frames. |
 | `ek:git-key` | site → Studio | `key` | <kbd>Esc</kbd> was pressed inside the page while no edit was in progress. |
+| `ek:git-structure` | Studio → site | `enabled`, `checked?` | Switch the list and section tools on or off. Off until this arrives. `checked: true`: the Studio answers `ek:git-lists`, and list tools stay hidden until it does. |
+| `ek:git-lists` | site → Studio | `lists: [{ id, listLoc, listSrc?, items }]` | The lists on the page, asking what may be changed. Sent after `checked: true`, after a navigation and when new lists appear. `items` = fingerprints of all items; at most 30 lists and 200 items per message. |
+| `ek:git-list-tools` | Studio → site | `lists: [{ id, add, items }]` | The answer: `add` per list, and per item the allowed `move` / `duplicate` / `remove`. Only these are shown; an item without tools that looks the same as another one in an otherwise changeable list shows a hint to change its text first. Carries no reasons, paths or source; saving is checked again. |
+| `ek:git-list-op` | site → Studio | `editId`, `listLoc`, `listSrc?`, `route`, `op`, `index`, `toIndex?`, `itemFingerprint`, `count`, `label?` | A list item was moved, duplicated, removed or added. |
+| `ek:git-section-op` | site → Studio | `editId`, `sectionLoc`, `route`, `op`, `index?`, `toIndex?`, `count`, `sectionsKey?`, `files?`, `label?` | A section was moved, hidden or shown. |
 
 Field notes:
 
@@ -581,6 +714,27 @@ Field notes:
 
 The site never sends file contents, cookies, form values or anything outside
 these fields.
+
+`ek:git-list-op` / `ek:git-section-op`:
+
+- `op` is `move`, `duplicate`, `remove` or `add` for lists and `move`, `hide` or
+  `show` for sections. `toIndex` (final position) is sent for `move` only.
+- `index` and `count` describe the list **before this operation**, including
+  earlier operations that are not saved yet. For `add`, `index` is the last item,
+  which serves as the template. Apply operations of one list in order.
+  For sections, `index` is the position before the operation. It is optional
+  (older bridges omit it) and meant for display only.
+- `itemFingerprint: { texts, images }` holds up to 12 original texts and image
+  sources of the item. Texts assembled from parts are only included when the item
+  has no other text. Check them against the array element at `index`.
+- `sectionsKey` is a checksum of the tags, positions and source of all sections at
+  build time. If it differs from the current source, the preview is out of date.
+- `files` lists the source files of the section's visible content. A component
+  carries no position in the DOM; use this to verify that the DOM element belongs
+  to the component at `sectionLoc`.
+- `ek:git-revert` of an operation also reverts all later ones in the same list
+  or section container. `ek:git-mark-unresolvable` additionally locks that list or
+  section for the rest of the session.
 
 ## Automatic setup: `planSetupEdits`
 
