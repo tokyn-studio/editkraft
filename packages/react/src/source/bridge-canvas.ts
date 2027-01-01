@@ -12,7 +12,7 @@ import type {
   EkGitSetPropertyMessage,
   EkGitSetTextMessage,
 } from "@editkraft/schema";
-import { CANVAS_ATTR, REVEAL_ATTR, type Structure } from "./bridge-structure";
+import { CANVAS_ATTR, REVEAL_ATTR, show, type Structure } from "./bridge-structure";
 import { createGitMessage, type GitSiteMessage } from "./git-protocol";
 
 /**
@@ -105,7 +105,7 @@ export interface Canvas {
   setProperty(message: EkGitSetPropertyMessage): void;
   preview(message: EkGitPreviewTextMessage): void;
   outline(): void;
-  over(target: EventTarget | null): void;
+  over(event: MouseEvent): void;
   click(event: MouseEvent): void;
   /** true = Taste verbraucht, nicht ans Studio weiterreichen. */
   key(event: KeyboardEvent): boolean;
@@ -267,6 +267,8 @@ export function createCanvas(ctx: CanvasContext): Canvas {
   let lastExtra = "";
   let lastShape = "";
   let measuredAt = 0;
+  let pointer: MouseEvent | null = null;
+  let rested = false;
   let moving = false;
   let frame: number | null = null;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -670,10 +672,19 @@ export function createCanvas(ctx: CanvasContext): Canvas {
   const onPointerDown = (event: Event) => {
     touch = (event as PointerEvent).pointerType === "touch";
   };
-  const onLeave = (event: Event) => {
-    if (event.target !== document.documentElement || !hover) return;
+  /** Ab jetzt zählt erst wieder ein bewegter Zeiger: rutscht etwas unter den alten Punkt, meldet der Browser auch das. */
+  const rest = () => {
+    rested = true;
     hover = null;
-    push();
+  };
+  const onPointer = (event: Event) => {
+    pointer = event as MouseEvent;
+  };
+  const onLeave = (event: Event) => {
+    if (event.target !== document.documentElement) return;
+    const had = hover;
+    rest();
+    if (had) push();
   };
   const onComposition = (event: Event) => {
     composing = event.type === "compositionstart";
@@ -732,6 +743,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     const toggle = (target: EventTarget, type: string, listener: (event: Event) => void) =>
       add ? target.addEventListener(type, listener, true) : target.removeEventListener(type, listener, true);
     toggle(document, "pointerdown", onPointerDown);
+    toggle(document, "mousemove", onPointer);
     toggle(document, "mouseleave", onLeave);
     toggle(document, "compositionstart", onComposition);
     toggle(document, "compositionend", onComposition);
@@ -778,6 +790,8 @@ export function createCanvas(ctx: CanvasContext): Canvas {
 
   const begin = (leaf: Leaf, point?: Point) => {
     unlend();
+    // Der Fokus selbst rollt nichts; weggerollter Text kommt zurück.
+    if (!visible(rectOf(leaf.el))) show(leaf.el, "nearest", true);
     ctx.begin(leaf, point);
     push();
   };
@@ -800,6 +814,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
 
   const runStructure = (el: HTMLElement, kind: StructureKind, action: string) => {
     if (!describe(el, kind).tools.includes(action)) return;
+    rest();
     const next = ctx.structure()?.run(el, kind, action) ?? null;
     pick(next && refind(next, true));
     outline();
@@ -908,15 +923,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       const session = ctx.session();
       if (session && session.el !== found?.el) ctx.finish(true);
       pick(found, id !== null && !found ? "gone" : undefined);
-      if (found && scroll) {
-        let smooth = false;
-        try {
-          smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        } catch {
-          // ohne matchMedia springt die Ansicht
-        }
-        found.el.scrollIntoView({ block: found.kind === "section" ? "start" : "center", behavior: smooth ? "smooth" : "auto" });
-      }
+      if (found && scroll) show(found.el, found.kind === "section" ? "start" : "center");
       if (found && focus && ctx.session()?.el !== found.el) {
         window.focus();
         focusOn(found.el);
@@ -965,6 +972,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       const { el, kind } = found;
       if (!toolsOf(found, null).includes("move") || toIndex >= siblings(found).length) return push("not_available");
       if (ctx.session()) ctx.finish(true);
+      rest();
       if (preview) {
         if (selected?.el !== el) pick(found);
         return showDrop(found, toIndex);
@@ -1006,9 +1014,12 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       push();
     },
     outline,
-    over(target) {
+    over(event) {
+      const { target } = event;
       // Nach einer Berührung schickt der Browser ein nachgeahmtes mouseover – das ist kein Hover.
       if (using || touch || ctx.session() || !(target instanceof Element)) return;
+      if (rested && event.clientX === pointer?.clientX && event.clientY === pointer.clientY) return;
+      rested = false;
       const next = target.closest(`[${ctx.uiAttr}]`) ? null : find(target);
       if (next?.el === hover?.el) return;
       hover = next;
@@ -1145,7 +1156,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
         if (!found) return used();
         pick(found);
         focusOn(found.el);
-        found.el.scrollIntoView({ block: "nearest" });
+        show(found.el, "nearest", true);
         return used();
       };
       if (event.key === "ArrowUp" || event.key === "ArrowDown") {

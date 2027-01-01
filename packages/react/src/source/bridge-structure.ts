@@ -137,6 +137,30 @@ function reducedMotion(): boolean {
   }
 }
 
+/** Ganz im Bild: nicht abgeschnitten (Karussell) und nicht hinter einem festen Kopf der Seite. */
+function inSight(el: Element): boolean {
+  const { left, top, right, bottom, width } = el.getBoundingClientRect();
+  if (!width || left < 0 || top < 0 || right > window.innerWidth || bottom > window.innerHeight) return false;
+  for (let at = el.parentElement; at && at !== document.body; at = at.parentElement) {
+    const box = at.getBoundingClientRect();
+    if (/auto|scroll|hidden|clip/.test(getComputedStyle(at).overflow) && (left < box.left || top < box.top || right > box.right || bottom > box.bottom)) return false;
+  }
+  for (const y of [top + 2, bottom - 2]) {
+    for (let at = document.elementFromPoint?.((left + right) / 2, y); at && !at.contains(el) && !el.contains(at); at = at.parentElement) {
+      if (/fixed|sticky/.test(getComputedStyle(at).position)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Ins Bild holen – nur, was nicht schon da ist. Der Browser rechnet bei `position: sticky`
+ * mit dem Platz im Dokument und rollte auch zu einem Menüpunkt, den man gerade angeklickt hat.
+ */
+export function show(el: Element, block: ScrollLogicalPosition = "nearest", calm = reducedMotion()): void {
+  if (!inSight(el)) el.scrollIntoView?.({ block, behavior: calm ? "auto" : "smooth" });
+}
+
 function clip(text: string, max: number): string {
   return text.length > max ? text.slice(0, max) : text;
 }
@@ -452,11 +476,7 @@ export function createStructure(ctx: StructureContext): Structure {
   const flash = (el: HTMLElement) => {
     el.setAttribute(FLASH_ATTR, "");
     setTimeout(() => el.removeAttribute(FLASH_ATTR), 700);
-    try {
-      el.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
-    } catch {
-      // ohne scrollIntoView bleibt die Ansicht stehen
-    }
+    show(el);
   };
 
   const sendListOp = (

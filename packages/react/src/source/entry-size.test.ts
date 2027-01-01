@@ -96,8 +96,8 @@ describe.each([
     // Lädt nur im Studio-iframe, nie bei Besuchern; dort gilt ENTRY_BUDGET_GZIP. Listen- und Sektions-Leisten in der
     // Seite gibt es nicht mehr (das Studio zeichnet sie). Pill und Textleiste für ein Studio ohne Auswahl-Modell
     // stehen noch darin – das nächste, was entfallen kann. 27 → 27,25 KB: Formulare, fremde Links und Downloads
-    // verlassen den Editor nicht mehr.
-    expect(result.dynamicGzip).toBeLessThan(27.25 * 1024);
+    // verlassen den Editor nicht mehr. → 27,5 KB: Sichtbares wird gewählt, ohne dass die Seite rollt.
+    expect(result.dynamicGzip).toBeLessThan(27.5 * 1024);
   });
 });
 

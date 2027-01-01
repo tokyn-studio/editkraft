@@ -1058,7 +1058,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
 
   const onMouseOver = (event: MouseEvent) => {
     if (canvas?.on) {
-      canvas.over(event.target);
+      canvas.over(event);
       return;
     }
     if (editing || rich) return;
@@ -1361,7 +1361,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     host.addEventListener("drop", onEditDrop);
     if (quiet) return;
     canvas?.calm(host);
-    host.focus();
+    host.focus({ preventScroll: canvas?.on ?? false });
     try {
       const selection = window.getSelection();
       if (selection && !(point && caretAt(host, point))) {
@@ -1431,7 +1431,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   function richCommand(command: RichCommand, value?: string): string | null {
     const current = rich;
     if (!current) return null;
-    if (document.activeElement !== current.el) current.el.focus();
+    if (document.activeElement !== current.el) current.el.focus({ preventScroll: canvas?.on ?? false });
     // Der Browser soll Tags schreiben, keine `style`-Attribute. Die Einstellung
     // gilt dokumentweit – den vorherigen Wert merken, finishRich setzt ihn zurück.
     if (current.previousStyleWithCss === null) current.previousStyleWithCss = queryState("styleWithCSS");
@@ -1659,7 +1659,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     el.addEventListener("input", onRichInput);
     document.addEventListener("selectionchange", onRichSelection);
     canvas?.calm(el);
-    el.focus();
+    el.focus({ preventScroll: canvas?.on ?? false });
     if (paragraphs) {
       // Ohne Auskunft des Browsers gilt dessen Standard (`div`).
       rich.previousSeparator = queryValue("defaultParagraphSeparator") || "div";

@@ -736,3 +736,91 @@ describe("Nichts verlässt den Editor: Formulare, fremde Links, Downloads", () =
     }
   });
 });
+
+describe("Was zu sehen ist, bleibt stehen", () => {
+  const scrolled = () => (Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>).mock.calls.length;
+  const at = document.elementFromPoint;
+  let over: Element | null = null;
+  beforeEach(() => {
+    over = null;
+    document.elementFromPoint = () => over;
+  });
+  afterEach(() => {
+    document.elementFromPoint = at;
+  });
+  const choose = (selector: string) => {
+    start();
+    fireEvent.click(q(selector));
+    const { id } = selected();
+    fromStudio(createMessage("ek:git-select", { id: null }));
+    const before = scrolled();
+    return () => {
+      fromStudio(createMessage("ek:git-select", { id, scroll: true }));
+      return scrolled() - before;
+    };
+  };
+
+  it("ein ganz sichtbares Element wird gewählt, ohne dass die Seite rollt", () => {
+    const select = choose("#Bob");
+    box(q("#Bob"), 10, 20, 100, 30);
+    expect(select()).toBe(0);
+  });
+
+  it("gerollt wird, was außerhalb, angeschnitten, im Karussell verdeckt oder hinter dem festen Kopf liegt", () => {
+    const select = choose("#Bob");
+    box(q("#Bob"), 10, 5000, 100, 30);
+    expect(select()).toBe(1);
+    box(q("#Bob"), 10, window.innerHeight - 10, 100, 30);
+    expect(select()).toBe(2);
+    box(q("#Bob"), 200, 20, 100, 30);
+    q("ul").style.overflow = "auto";
+    box(q("ul"), 0, 0, 150, 60);
+    expect(select()).toBe(3);
+    q("ul").style.overflow = "";
+    q("#hero").style.position = "sticky";
+    over = q("h1");
+    expect(select()).toBe(4);
+  });
+
+  it("Text bearbeiten: der Fokus rollt die Seite nicht", () => {
+    start();
+    box(q("h1"), 10, 20, 100, 30);
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    fireEvent.click(q("h1"));
+    expect(selection().editing).toBe(true);
+    expect(focus.mock.calls.length).toBeGreaterThan(0);
+    for (const [options] of focus.mock.calls) expect(options).toEqual({ preventScroll: true });
+    focus.mockRestore();
+  });
+});
+
+describe("Zeiger nach einem Umbau", () => {
+  const over = (selector: string, clientX: number, clientY: number) => {
+    fireEvent.mouseOver(q(selector), { clientX, clientY });
+    fireEvent.mouseMove(q(selector), { clientX, clientY });
+  };
+
+  it("rutscht ein anderer Eintrag unter den ruhenden Zeiger, wird er nicht umrandet – erst, wenn sich der Zeiger bewegt", () => {
+    start();
+    fireEvent.click(q("#Bob"));
+    over("#Cyd", 50, 60);
+    expect(selection().hover).toMatchObject({ label: "Cyd" });
+    move(3);
+    expect(selection().hover).toBeNull();
+    // Der Browser meldet das neue Element unter dem alten Punkt, ohne dass sich etwas bewegt hat.
+    fireEvent.mouseOver(q("#Cyd"), { clientX: 50, clientY: 60 });
+    expect(selection().hover).toBeNull();
+    expect(document.querySelectorAll('[data-ek-git-canvas="hover"]')).toHaveLength(0);
+    over("#Ada", 51, 20);
+    expect(selection().hover).toMatchObject({ label: "Ada" });
+  });
+
+  it("dasselbe, nachdem der Zeiger die Seite verlassen hat", () => {
+    start();
+    over("#Cyd", 50, 60);
+    fireEvent.mouseLeave(document.documentElement);
+    expect(selection().hover).toBeNull();
+    fireEvent.mouseOver(q("#Ada"), { clientX: 50, clientY: 60 });
+    expect(selection().hover).toBeNull();
+  });
+});
