@@ -30,6 +30,7 @@ const STUDIO_TYPES = [
   "ek:git-action",
   "ek:git-format",
   "ek:git-set-text",
+  "ek:git-preview-text",
   "ek:git-get-outline",
 ];
 const env = { channel: "editkraft", v: 1 };
@@ -75,6 +76,8 @@ const fixtures: unknown[] = [
   { ...env, type: "ek:git-format", command: "link", value: "" },
   { ...env, type: "ek:git-set-text", id: "n1", text: long(10_000) },
   { ...env, type: "ek:git-get-outline", extra: 1 },
+  { ...env, type: "ek:git-preview-text", id: "n1", text: "Better" },
+  { ...env, type: "ek:git-preview-text", id: "n1", text: null, extra: 1 },
   // --- Umschlag
   null,
   undefined,
@@ -165,6 +168,9 @@ const fixtures: unknown[] = [
   { ...env, type: "ek:git-set-text", id: "n1" },
   { ...env, type: "ek:git-set-text", id: "n1", text: long(10_001) },
   { ...env, type: "ek:git-set-text", text: "x" },
+  { ...env, type: "ek:git-preview-text", id: "n1" },
+  { ...env, type: "ek:git-preview-text", id: "n1", text: long(10_001) },
+  { ...env, type: "ek:git-preview-text", text: null },
   // Gegenrichtung: die Site SENDET ek:git-scroll, sie empfängt es nicht.
   { ...env, type: "ek:git-scroll", x: 1, y: 2 },
   { ...env, type: "ek:git-key", key: "Escape" },
@@ -203,6 +209,7 @@ describe("Git-Protokoll: handgeschriebene Guards ≙ Zod-Schemas", () => {
         "ek:git-section-op",
         "ek:git-selection",
         "ek:git-geometry",
+        "ek:git-shortcut",
         "ek:git-outline",
       ].sort(),
     );
@@ -314,16 +321,20 @@ describe("Git-Protokoll: handgeschriebene Guards ≙ Zod-Schemas", () => {
             ancestors: [{ id: "n2", kind: "section", label: "Hero" }],
             tools: ["edit", "set_text", "open"],
             locked: null,
+            loc: "app/page.tsx:1:2",
+            direction: "row",
             text: "Book now",
             link: { href: "/book", locked: "not_supported" },
           },
           editing: true,
           held: false,
           format: { bold: true, italic: false, list: false, link: null },
+          previewing: true,
           message: "link_unsafe",
         },
       ],
-      ["ek:git-geometry", { moving: false, viewport: { w: 800, h: 600 }, hover: null, selected: { x: 0, y: 0, w: 1, h: 1 } }],
+      ["ek:git-geometry", { moving: false, viewport: { w: 800, h: 600 }, hover: null, selected: { x: 0, y: 0, w: 1, h: 1 }, lines: [{ x: 0, y: 0, w: 1, h: 1 }], nearby: [{ kind: "control", rect: { x: 9, y: 0, w: 1, h: 1 } }] }],
+      ["ek:git-shortcut", { shortcut: "save" }],
       [
         "ek:git-outline",
         {

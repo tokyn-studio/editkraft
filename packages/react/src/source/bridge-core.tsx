@@ -866,6 +866,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   let structure: Structure | null = null;
   // Auswahl-Modell (bridge-canvas.ts): aus, bis das Studio `ek:git-canvas` schickt.
   let canvas: Canvas | null = null;
+  /** Element, das gerade einen Vorschlag nur zeigt; `text` = sein echter Text. */
+  let previewed: { el: HTMLElement; nodes: SavedNode[]; text: string } | null = null;
   let scanTimer: ReturnType<typeof setTimeout> | null = null;
   const order = (a: Node, b: Node): number =>
     structure?.compare(a, b) ?? (a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
@@ -1086,6 +1088,12 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     noticeTimer = setTimeout(hideNotice, NOTICE_MS);
   };
 
+  const endPreview = () => {
+    const last = previewed;
+    previewed = null;
+    if (last) restore(last.el, last.nodes);
+  };
+
   const finishEdit = (commit: boolean) => {
     const current = editing;
     if (!current) return;
@@ -1109,7 +1117,9 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     const newText = collapseText(rawNew);
     const run = editedRun(el);
     const foreign = hasForeignElements(run);
-    if (!commit || newText === oldText) {
+    // Das Studio verspricht, dass kein Text verloren geht: geleert = zurück, mit Hinweis.
+    const emptied = commit && newText === "" && (canvas?.on ?? false);
+    if (!commit || emptied || newText === oldText) {
       restore(el, nodes);
     } else if (textAnomaly(rawOld, rawNew, foreign)) {
       // Das DOM wurde während des Edits zerlegt – lieber nichts melden als
@@ -1143,7 +1153,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       );
     }
     if (document.activeElement === el) el.blur();
-    canvas?.changed();
+    canvas?.changed(emptied ? "empty_text" : undefined);
   };
 
   /** Fügt Text an der Cursorposition ein – Umbrüche/Tabs als Leerzeichen. */
@@ -1167,7 +1177,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       event.preventDefault();
     } else if (event.key === "Escape") {
       event.preventDefault();
-      finishEdit(false);
+      // Canvas: Escape geht eine Ebene zurück und behält den Text; verwerfen ist `cancel`.
+      finishEdit(canvas?.on ?? false);
     }
     // Tastatur-Shortcuts der Seite (z. B. "/" für Suche) nicht auslösen.
     event.stopPropagation();
@@ -1224,6 +1235,9 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
       caretRangeFromPoint?: (x: number, y: number) => Range | null;
     };
+    // Mit der Maus markiert und losgelassen: die Markierung ist gewollt.
+    const marked = window.getSelection();
+    if (marked && !marked.isCollapsed && el.contains(marked.anchorNode) && el.contains(marked.focusNode)) return true;
     let range: Range | null = null;
     if (doc.caretPositionFromPoint) {
       const caret = doc.caretPositionFromPoint(point.x, point.y);
@@ -1245,6 +1259,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   const startEdit = (el: HTMLElement, point?: { x: number; y: number }, quiet = false) => {
     if (editing) finishEdit(true);
     if (rich) finishRich(true);
+    endPreview();
     setHover(null);
     hidePill();
     hideNotice();
@@ -1404,13 +1419,15 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     if (current.previousStyleWithCss) exec("styleWithCSS", "true");
 
     let newHtml: string | null = null;
+    let emptied = false;
     if (commit && current.dirty) {
       // Was der Browser hinterlassen hat, wird durch saubere Knoten ersetzt und
       // mit dem eigenen Serializer (nicht innerHTML) kanonisch ausgegeben.
       el.replaceChildren(...normalizeRich(el, current));
       const html = serializeRich(el);
       // Dieselbe Prüfung wie im Studio: nur was sie besteht, wird gemeldet.
-      if (html !== current.canonicalOld && sanitizeRichHtml(html).ok) newHtml = html;
+      emptied = renderedText(el) === "" && (canvas?.on ?? false);
+      if (!emptied && html !== current.canonicalOld && sanitizeRichHtml(html).ok) newHtml = html;
     }
     if (newHtml === null) {
       // Unberührt bleiben die Originalknoten stehen; sonst zurück auf den Stand vor dem Edit.
@@ -1440,7 +1457,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       );
     }
     if (document.activeElement === el) el.blur();
-    canvas?.changed();
+    canvas?.changed(emptied ? "empty_text" : undefined);
   }
 
   function onRichKeyDown(event: KeyboardEvent) {
@@ -1453,7 +1470,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     }
     if (event.key === "Escape") {
       event.preventDefault();
-      finishRich(false);
+      finishRich(canvas?.on ?? false);
     } else if (event.key === "Enter" && !event.shiftKey) {
       // In Listen und Absätzen teilt der Browser selbst (neues <li> / <p>);
       // überall sonst entsteht ein Zeilenumbruch statt eines <div>.
@@ -1504,6 +1521,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   function startRich(el: HTMLElement, point?: { x: number; y: number }) {
     if (editing) finishEdit(true);
     if (rich) finishRich(true);
+    endPreview();
     setHover(null);
     hidePill();
     structure?.hide();
@@ -1586,15 +1604,29 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       return null;
     }
     startEdit(el, undefined, true);
-    const host = editing!.host;
-    // Den Textknoten der Seite behalten: React hält eine Referenz darauf.
-    const own = Array.from(host.childNodes).find((node) => node.nodeType === Node.TEXT_NODE) as Text | undefined;
-    if (own) {
-      own.data = flat;
-      host.replaceChildren(own);
-    } else host.textContent = flat;
+    fill(editing!.host, flat);
     finishEdit(true);
     return null;
+  };
+
+  /** Den Textknoten der Seite behalten: React hält eine Referenz darauf. */
+  const fill = (host: HTMLElement, text: string) => {
+    const own = Array.from(host.childNodes).find((node) => node.nodeType === Node.TEXT_NODE) as Text | undefined;
+    if (own) {
+      own.data = text;
+      host.replaceChildren(own);
+    } else host.textContent = text;
+  };
+
+  /** Text nur zeigen (`ek:git-preview-text`): keine Änderung, nichts wird gemeldet. */
+  const showPreview = (el: HTMLElement | null, text: string | null) => {
+    endPreview();
+    const flat = collapseText(text ?? "");
+    if (!el || flat === "") return;
+    previewed = { el, nodes: snapshot(el), text: renderedText(el) };
+    const host = prepareHost(el);
+    fill(host, flat);
+    if (host !== el) unwrapText(el, host);
   };
 
   // --- Bilder ----------------------------------------------------------------
@@ -1691,8 +1723,10 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
         const error = richCommand(command, value);
         return error && (LINK_ERRORS[error] ?? "not_available");
       },
+      preview: showPreview,
+      previewed: () => previewed?.el ?? null,
       structure: () => structure,
-      text: renderedText,
+      text: (el) => (previewed?.el === el ? previewed.text : renderedText(el)),
       src: sourceSrc,
       interactive: INTERACTIVE,
       uiAttr: UI_ATTR,
@@ -1848,6 +1882,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
    * einen Zwischenstand.
    */
   const revert = (editId: string): HTMLElement | null => {
+    endPreview();
     const record = edits.get(editId);
     if (!record) return null;
     // Map = Einfügereihenfolge: der nächste spätere Edit desselben Elements.
@@ -2003,6 +2038,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       canvas?.format(message);
     } else if (message.type === "ek:git-set-text") {
       canvas?.setText(message);
+    } else if (message.type === "ek:git-preview-text") {
+      canvas?.preview(message);
     } else if (message.type === "ek:git-get-outline") {
       canvas?.outline();
     } else if (message.type === "ek:git-get-scroll") {

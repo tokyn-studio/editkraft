@@ -74,7 +74,7 @@ function start(options: Options = {}, structure = true) {
   render(<Page />);
   fromStudio(createMessage("ek:git-hello", {}));
   if (structure) fromStudio(createMessage("ek:git-structure", { enabled: true }));
-  fromStudio(createMessage("ek:git-canvas", { enabled: true, ...options }));
+  fromStudio(createMessage("ek:git-canvas", { enabled: true, editOn: "second", ...options }));
 }
 
 beforeEach(() => {
@@ -166,13 +166,15 @@ describe("Canvas: Auswahl", () => {
     expect(selection().editing).toBe(true);
   });
 
-  it("Enter auf der Auswahl bearbeitet; Escape bricht ab, hebt die Auswahl auf und geht erst dann ans Studio", () => {
+  it("Enter auf der Auswahl bearbeitet; Escape behält den Text, hebt dann die Auswahl auf und geht erst dann ans Studio", () => {
     start();
     fireEvent.click(q("h1"));
     fireEvent.keyDown(document.body, { key: "Enter" });
     expect(selection().editing).toBe(true);
+    q("h1").textContent = "Typed";
     fireEvent.keyDown(q("h1"), { key: "Escape" });
-    expect(selection()).toMatchObject({ editing: false, selected: { kind: "text" } });
+    expect(selection()).toMatchObject({ editing: false, selected: { kind: "text", text: "Typed" } });
+    expect(sent("ek:git-text-edit")[0]).toMatchObject({ newText: "Typed" });
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(selection().selected).toBeNull();
     expect(sent("ek:git-key")).toEqual([]);
@@ -494,7 +496,8 @@ describe("Canvas: Lage", () => {
       vi.advanceTimersByTime(16);
     }
     expect(sent("ek:git-geometry")).toHaveLength(1);
-    expect(sent("ek:git-geometry")[0].moving).toBe(true);
+    expect(sent("ek:git-geometry")[0]).toMatchObject({ moving: true });
+    expect(sent("ek:git-geometry")[0].lines).toBeUndefined();
     vi.advanceTimersByTime(150);
     expect(sent("ek:git-geometry").at(-1)).toMatchObject({ moving: false, hover: null, selected: { y: 50 } });
     post.mockClear();
@@ -519,5 +522,174 @@ describe("Canvas: Aussehen", () => {
     start({ outline: { hover: { color: "#ff0000", width: 1, offset: -2, style: "dashed" } } });
     const css = Array.from(document.querySelectorAll("style[data-ek-git-ui]")).map((el) => el.textContent).join("");
     expect(css).toContain('[data-ek-git-canvas="hover"]{outline:1px dashed #ff0000!important;outline-offset:-2px!important}');
+  });
+});
+
+describe("Canvas: Vorgaben des Entwurfs", () => {
+  const plain = (options: Options = {}) => start({ editOn: undefined, ...options });
+  const key = (name: string, over: object = {}) => fireEvent.keyDown(document.body, { key: name, ...over });
+
+  it("ein Klick setzt den Cursor – auch in verlinktem Text; Cmd/Strg+Klick folgt dem Link", () => {
+    plain();
+    const followed = vi.fn((event: Event) => event.preventDefault());
+    q("#cta").addEventListener("click", followed);
+    fireEvent.click(q("#cta"));
+    expect(selection()).toMatchObject({ editing: true, selected: { tag: "a" } });
+    expect(followed).not.toHaveBeenCalled();
+    fireEvent.click(q("#cta"), { metaKey: true });
+    expect(followed).toHaveBeenCalledTimes(1);
+  });
+
+  it("Berührung: der erste Tipp wählt aus, der zweite öffnet die Tastatur", () => {
+    plain();
+    const tap = () => {
+      const down = new Event("pointerdown", { bubbles: true });
+      Object.defineProperty(down, "pointerType", { value: "touch" });
+      fireEvent(q("h1"), down);
+      fireEvent.click(q("h1"));
+    };
+    tap();
+    expect(selection().editing).toBe(false);
+    tap();
+    expect(selection().editing).toBe(true);
+  });
+
+  it("ein geleerter Text bekommt seinen Wortlaut zurück – mit Hinweis statt Änderung", () => {
+    plain();
+    fireEvent.click(q("h1"));
+    q("h1").textContent = "";
+    fireEvent.keyDown(q("h1"), { key: "Escape" });
+    expect(q("h1").textContent).toBe("Welcome home");
+    expect(selection()).toMatchObject({ message: "empty_text", selected: { text: "Welcome home" } });
+    expect(sent("ek:git-text-edit")).toEqual([]);
+    fireEvent.click(q("#rich"));
+    q("#rich").innerHTML = "<em></em>";
+    fireEvent.input(q("#rich"));
+    fireEvent.keyDown(q("#rich"), { key: "Escape" });
+    expect(q("#rich").textContent).toBe("Read this carefully");
+    expect(sent("ek:git-rich-edit")).toEqual([]);
+  });
+
+  it("Vorschau eines Texts ist keine Änderung und verschwindet bei allem, was folgt", () => {
+    start();
+    const before = q("#intro").innerHTML;
+    fireEvent.click(q("#intro"));
+    const { id } = selected();
+    const preview = (text: string | null) => fromStudio(createMessage("ek:git-preview-text", { id, text }));
+    preview("Suggested");
+    expect(q("#intro").textContent).toBe("Suggested");
+    // Gemeldet wird weiter der echte Text.
+    expect(selection()).toMatchObject({ previewing: true, selected: { text: "Some intro" } });
+    preview("Another");
+    preview(null);
+    expect(q("#intro").innerHTML).toBe(before);
+    expect(selection().previewing).toBeUndefined();
+    preview("Suggested");
+    fromStudio(createMessage("ek:git-set-text", { id, text: "Suggested" }));
+    expect(sent("ek:git-text-edit")).toHaveLength(1);
+    expect(sent("ek:git-text-edit")[0]).toMatchObject({ oldText: "Some intro", newText: "Suggested" });
+    preview("Third");
+    fireEvent.click(q("h1"));
+    expect(q("#intro").textContent).toBe("Suggested");
+    fireEvent.click(q("#mixed"));
+    fromStudio(createMessage("ek:git-preview-text", { id: selected().id, text: "x" }));
+    expect(selection().message).toBe("not_available");
+  });
+
+  it("meldet Textzeilen der Auswahl und sichtbare Nachbarn, aber keine aus der Auswahl selbst", () => {
+    const box = (x: number, y: number, w: number, h: number) => ({ left: x, top: y, width: w, height: h, right: x + w, bottom: y + h }) as DOMRect;
+    const original = Object.getOwnPropertyDescriptor(Range.prototype, "getClientRects");
+    Object.defineProperty(Range.prototype, "getClientRects", {
+      configurable: true,
+      value(this: Range) {
+        const text = this.toString();
+        // Zwei Zeilen; die erste besteht aus zwei Stücken (formatierter Text).
+        if (text.includes("Welcome")) return [box(0, 0, 50, 20), box(50, 1, 30, 18), box(0, 24, 40, 20)];
+        if (text.includes("intro")) return [box(0, 60, 90, 20)];
+        if (text.includes("Archive") || text.includes("team")) return [box(0, 5000, 90, 20)];
+        return [];
+      },
+    });
+    const rects = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.id === "menu" ? box(200, 0, 60, 30) : this.id === "photo" ? box(300, 0, 60, 30) : box(0, 0, 500, 500);
+    });
+    try {
+      start();
+      fireEvent.click(q("h1"));
+      const geometry = sent("ek:git-geometry").at(-1);
+      expect(geometry.lines).toEqual([{ x: 0, y: 0, w: 80, h: 20 }, { x: 0, y: 24, w: 40, h: 20 }]);
+      expect(geometry.nearby).toContainEqual({ kind: "text", rect: { x: 0, y: 60, w: 90, h: 20 } });
+      expect(geometry.nearby).toContainEqual({ kind: "control", rect: { x: 200, y: 0, w: 60, h: 30 } });
+      expect(geometry.nearby).toContainEqual({ kind: "image", rect: { x: 300, y: 0, w: 60, h: 30 } });
+      expect(geometry.nearby.some(({ rect }: { rect: { y: number } }) => rect.y === 24 || rect.y >= 5000)).toBe(false);
+    } finally {
+      rects.mockRestore();
+      if (original) Object.defineProperty(Range.prototype, "getClientRects", original);
+      else delete (Range.prototype as { getClientRects?: unknown }).getClientRects;
+    }
+  });
+
+  it("nennt die Quelltext-Stelle und die Richtung der Liste", () => {
+    start();
+    const at = (el: HTMLElement, left: number) => (el.getBoundingClientRect = () => ({ left, top: 0, width: 10, height: 10 }) as DOMRect);
+    at(q("#Ada"), 0);
+    at(q("#Bob"), 50);
+    fireEvent.click(q("#Ada"));
+    expect(selected().direction).toBe("row");
+    fireEvent.click(q("#Ada h3"));
+    expect(selected().loc).toBe("src/team.tsx:10:8");
+  });
+
+  it("Tastatur: Nachbar, Elternteil, hinein, bewegen, entfernen", () => {
+    start();
+    fireEvent.click(q("h1"));
+    key("ArrowDown");
+    expect(selected()).toMatchObject({ label: "Some intro" });
+    key("ArrowUp");
+    key("Enter", { shiftKey: true });
+    expect(selected()).toMatchObject({ kind: "section", label: "Welcome home" });
+    key("Enter");
+    expect(selected()).toMatchObject({ kind: "text", label: "Welcome home" });
+    fireEvent.click(q("#Bob"));
+    key("ArrowUp", { altKey: true });
+    expect(sent("ek:git-list-op").at(-1)).toMatchObject({ op: "move", toIndex: 0 });
+    key("d", { metaKey: true });
+    expect(sent("ek:git-list-op").at(-1)).toMatchObject({ op: "duplicate" });
+    fireEvent.click(q("#Ada"));
+    key("Delete");
+    expect(sent("ek:git-list-op").at(-1)).toMatchObject({ op: "remove" });
+  });
+
+  it("Tastenkürzel des Studios werden weitergereicht; Cmd+Z in einer Sitzung gehört dem Browser", () => {
+    start();
+    for (const [name, over, shortcut] of [
+      ["s", { metaKey: true }, "save"],
+      ["z", { ctrlKey: true }, "undo"],
+      ["Z", { metaKey: true, shiftKey: true }, "redo"],
+      ["k", { metaKey: true }, "menu"],
+      ["E", { metaKey: true, shiftKey: true }, "reveal"],
+    ] as const) {
+      expect(key(name, over)).toBe(false);
+      expect(sent("ek:git-shortcut").at(-1).shortcut).toBe(shortcut);
+    }
+    expect(key("c", { metaKey: true })).toBe(true);
+    fireEvent.click(q("#rich"));
+    action("edit");
+    post.mockClear();
+    expect(fireEvent.keyDown(q("#rich"), { key: "z", metaKey: true })).toBe(true);
+    expect(sent("ek:git-shortcut")).toEqual([]);
+    window.getSelection()!.selectAllChildren(q("#rich"));
+    fireEvent.keyDown(q("#rich"), { key: "k", metaKey: true });
+    expect(sent("ek:git-shortcut").at(-1).shortcut).toBe("link");
+  });
+
+  it("Tab geht in die Werkzeuge und hält die Sitzung offen", () => {
+    start();
+    expect(key("Tab")).toBe(true);
+    fireEvent.click(q("h1"));
+    action("edit");
+    expect(fireEvent.keyDown(q("h1"), { key: "Tab" })).toBe(false);
+    expect(sent("ek:git-shortcut").at(-1).shortcut).toBe("tools");
+    expect(selection()).toMatchObject({ editing: true, held: true });
   });
 });

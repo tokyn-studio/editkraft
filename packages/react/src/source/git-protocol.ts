@@ -9,6 +9,7 @@ import type {
   EkGitImageSetMessage,
   EkGitListToolsMessage,
   EkGitMarkUnresolvableMessage,
+  EkGitPreviewTextMessage,
   EkGitRevertMessage,
   EkGitSelectMessage,
   EkGitSetScrollMessage,
@@ -41,6 +42,7 @@ export type GitStudioMessage =
   | EkGitActionMessage
   | EkGitFormatMessage
   | EkGitSetTextMessage
+  | EkGitPreviewTextMessage
   | EkGitGetOutlineMessage;
 
 /** Site → Studio. */
@@ -60,7 +62,8 @@ export type GitSiteMessage = Extract<
       | "ek:git-section-op"
       | "ek:git-selection"
       | "ek:git-geometry"
-      | "ek:git-outline";
+      | "ek:git-outline"
+      | "ek:git-shortcut";
   }
 >;
 
@@ -211,6 +214,9 @@ export function parseGitStudioMessage(data: unknown): GitStudioMessage | null {
     case "ek:git-set-text":
       if (!isId(data.id) || !isText(data.text, MAX_TEXT)) return null;
       return { ...envelope, type: "ek:git-set-text", id: data.id, text: data.text };
+    case "ek:git-preview-text":
+      if (!isId(data.id) || (data.text !== null && !isText(data.text, MAX_TEXT))) return null;
+      return { ...envelope, type: "ek:git-preview-text", id: data.id, text: data.text };
     case "ek:git-get-outline":
       return { ...envelope, type: "ek:git-get-outline" };
     default:

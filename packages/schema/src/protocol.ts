@@ -123,13 +123,14 @@ export type EkGlobalUpdateMessage = z.infer<typeof ekGlobalUpdateMessage>;
 //                  ek:git-image-pick, ek:git-scroll, ek:git-key,
 //                  ek:git-list-op, ek:git-section-op (Struktur: Listen und Sektionen),
 //                  ek:git-lists (welche Listen lassen sich ändern?),
-//                  ek:git-selection, ek:git-geometry, ek:git-outline (Canvas)
+//                  ek:git-selection, ek:git-geometry, ek:git-outline,
+//                  ek:git-shortcut (Canvas)
 //   studio → site: ek:git-hello (Handshake), ek:git-image-set, ek:git-revert,
 //                  ek:git-mark-unresolvable, ek:git-get-scroll, ek:git-set-scroll,
 //                  ek:git-structure (Listen-/Sektions-Werkzeuge ein-/ausschalten),
 //                  ek:git-list-tools (Antwort auf ek:git-lists),
 //                  ek:git-canvas, ek:git-select, ek:git-action, ek:git-format,
-//                  ek:git-set-text, ek:git-get-outline (Canvas)
+//                  ek:git-set-text, ek:git-preview-text, ek:git-get-outline (Canvas)
 
 /** Studio → Site: Handshake. Die Site antwortet mit `ek:git-ready`. */
 export const ekGitHelloMessage = z.object({
@@ -535,8 +536,9 @@ export type EkGitCanvasOutlineStyle = z.infer<typeof canvasOutlineStyle>;
 /**
  * Studio → Site: Canvas ein-/ausschalten und einstellen. Jede Nachricht gilt ganz
  * (fehlende Felder = Vorgabe).
- *  - `editOn`: `"second"` (Vorgabe) – der erste Klick wählt aus, ein Klick auf den
- *    ausgewählten Text bearbeitet; `"click"` – der erste Klick bearbeitet sofort.
+ *  - `editOn`: Vorgabe – ein Mausklick setzt sofort den Cursor, bei Berührung wählt
+ *    der erste Tipp aus und der zweite bearbeitet; `"click"` / `"second"` legen eines
+ *    davon für beide fest.
  *  - `reveal`: alles Editierbare der Seite umranden.
  *  - `outline`: Aussehen je Zustand. Nur Farbe und Zahlen, nie CSS.
  */
@@ -610,6 +612,18 @@ export const ekGitSetTextMessage = z.object({
 });
 export type EkGitSetTextMessage = z.infer<typeof ekGitSetTextMessage>;
 
+/**
+ * Studio → Site: Text nur ZEIGEN (KI-Vorschlag vergleichen), `null` = wieder der eigene.
+ * Keine Änderung: nichts wird gemeldet, und jede andere Aktion beendet die Vorschau.
+ */
+export const ekGitPreviewTextMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-preview-text"),
+  id: canvasId,
+  text: z.string().max(10_000).nullable(),
+});
+export type EkGitPreviewTextMessage = z.infer<typeof ekGitPreviewTextMessage>;
+
 /** Studio → Site: Seitenstruktur erfragen (Antwort: `ek:git-outline`). */
 export const ekGitGetOutlineMessage = z.object({
   ...base,
@@ -640,6 +654,10 @@ const canvasNode = z.object({
   /** `ek:git-action`-Werte, die jetzt gehen, dazu `set_text` und (bei `rich`) `bold`, `italic`, `link`, `list`, `clear`. */
   tools: z.array(canvasCode).max(20),
   locked: canvasCode.nullable(),
+  /** Quelltext-Position (`data-ek-loc`). Nur Agenturen zeigen. */
+  loc: z.string().max(500).optional(),
+  /** Nur `item`: liegen die Einträge neben- oder untereinander? */
+  direction: z.enum(["row", "column"]).optional(),
   /** Aktueller Text (Whitespace normalisiert); fehlt, wenn er länger als 10 000 Zeichen ist. */
   text: z.string().max(10_000).optional(),
   /** Ziel des Links, der das Element umschließt oder selbst einer ist. */
@@ -661,6 +679,8 @@ export const ekGitSelectionMessage = z.object({
   format: z
     .object({ bold: z.boolean(), italic: z.boolean(), list: z.boolean(), link: z.string().max(2000).nullable() })
     .optional(),
+  /** In der Seite steht gerade die Vorschau aus `ek:git-preview-text`; `text` bleibt der echte. */
+  previewing: z.boolean().optional(),
   /** Einmaliger Hinweis zum letzten Befehl (`link_unsafe`, `link_needs_selection`, `composing`, `unreadable`, …). */
   message: canvasCode.optional(),
 });
@@ -670,6 +690,10 @@ export type EkGitSelectionMessage = z.infer<typeof ekGitSelectionMessage>;
  * Site → Studio: Lage von Hover und Auswahl. `moving: true` kommt einmal, sobald
  * gescrollt oder die Größe geändert wird (Werkzeuge ausblenden), `moving: false`
  * mit den endgültigen Rechtecken, wenn die Seite wieder steht.
+ *
+ * Nur dann auch `lines` (Textzeilen der Auswahl bzw. das Bild) und `nearby`
+ * (Textzeilen, Bedienelemente und Bilder im sichtbaren Bereich): Werkzeuge sollen
+ * sie nicht verdecken. ZEILEN statt Blöcke – eine kurze Zeile lässt Platz neben sich.
  */
 export const ekGitGeometryMessage = z.object({
   ...base,
@@ -678,6 +702,8 @@ export const ekGitGeometryMessage = z.object({
   viewport: z.object({ w: z.number().finite(), h: z.number().finite() }),
   hover: canvasRect.nullable(),
   selected: canvasRect.nullable(),
+  lines: z.array(canvasRect).max(100).optional(),
+  nearby: z.array(z.object({ kind: canvasCode, rect: canvasRect })).max(300).optional(),
 });
 export type EkGitGeometryMessage = z.infer<typeof ekGitGeometryMessage>;
 
@@ -710,6 +736,19 @@ export const ekGitOutlineMessage = z.object({
   truncated: z.boolean(),
 });
 export type EkGitOutlineMessage = z.infer<typeof ekGitOutlineMessage>;
+
+/**
+ * Site → Studio: Tastenkürzel, während die SEITE den Fokus hat (das Studio sähe die
+ * Taste sonst nie): `save`, `undo`, `redo`, `menu`, `reveal`, `link`, `tools`.
+ * Die Seite kann das vortäuschen: nur umkehrbare, sichtbare Dinge darauf tun –
+ * nie speichern oder veröffentlichen, höchstens dorthin führen.
+ */
+export const ekGitShortcutMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-shortcut"),
+  shortcut: canvasCode,
+});
+export type EkGitShortcutMessage = z.infer<typeof ekGitShortcutMessage>;
 
 export const ekMessage = z.discriminatedUnion("type", [
   ekReadyMessage,
@@ -747,6 +786,8 @@ export const ekMessage = z.discriminatedUnion("type", [
   ekGitSelectionMessage,
   ekGitGeometryMessage,
   ekGitOutlineMessage,
+  ekGitPreviewTextMessage,
+  ekGitShortcutMessage,
 ]);
 
 export type EkReadyMessage = z.infer<typeof ekReadyMessage>;

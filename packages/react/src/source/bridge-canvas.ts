@@ -5,6 +5,7 @@ import type {
   EkGitCanvasRect,
   EkGitFormatMessage,
   EkGitOutlineMessage,
+  EkGitPreviewTextMessage,
   EkGitSelectionMessage,
   EkGitSelectMessage,
   EkGitSetTextMessage,
@@ -36,6 +37,9 @@ const MAX_ANCESTORS = 12;
 const MAX_SECTIONS = 100;
 const MAX_HEADINGS = 200;
 const MAX_ELEMENTS = 500;
+const MAX_LINES = 100;
+const MAX_NEARBY = 300;
+const MAX_LOC = 500;
 const NON_SECTION = /^(SCRIPT|STYLE|TEMPLATE|LINK|META|NOSCRIPT)$/;
 const FIELD = "input,textarea,select,[contenteditable]";
 
@@ -57,6 +61,10 @@ export interface CanvasContext {
   /** Liefert einen Code, wenn nichts geändert wurde. */
   setText(el: HTMLElement, text: string): string | null;
   format(command: EkGitFormatMessage["command"], value?: string): string | null;
+  /** Zeigt einen Text nur an (`null` = wieder der eigene). Höchstens einer zugleich. */
+  preview(el: HTMLElement | null, text: string | null): void;
+  /** Element, das gerade eine Vorschau zeigt. */
+  previewed(): HTMLElement | null;
   structure(): Structure | null;
   text(el: Node): string;
   src(img: HTMLImageElement): string;
@@ -75,6 +83,7 @@ export interface Canvas {
   action(message: EkGitActionMessage): void;
   format(message: EkGitFormatMessage): void;
   setText(message: EkGitSetTextMessage): void;
+  preview(message: EkGitPreviewTextMessage): void;
   outline(): void;
   over(target: EventTarget | null): void;
   click(event: MouseEvent): void;
@@ -97,12 +106,49 @@ function rectOf(el: Element): EkGitCanvasRect {
   return { x: left, y: top, w: width, h: height };
 }
 
+/** Textzeilen in einem Bereich: Stücke derselben Zeile (Link, Fettung) zusammengefasst. */
+function linesOf(range: Range): EkGitCanvasRect[] {
+  const lines: EkGitCanvasRect[] = [];
+  if (typeof range.getClientRects !== "function") return lines; // z. B. jsdom
+  for (const { left, top, width, height } of Array.from(range.getClientRects())) {
+    if (width < 1 || height < 1) continue;
+    const line = lines.find(
+      (other) => Math.min(other.y + other.h, top + height) - Math.max(other.y, top) > Math.min(other.h, height) / 2,
+    );
+    if (!line) lines.push({ x: left, y: top, w: width, h: height });
+    else {
+      const right = Math.max(line.x + line.w, left + width);
+      const bottom = Math.max(line.y + line.h, top + height);
+      line.x = Math.min(line.x, left);
+      line.y = Math.min(line.y, top);
+      line.w = right - line.x;
+      line.h = bottom - line.y;
+    }
+  }
+  return lines;
+}
+
+const visible = ({ x, y, w, h }: EkGitCanvasRect) =>
+  w > 0 && h > 0 && x + w > 0 && y + h > 0 && x < window.innerWidth && y < window.innerHeight;
+
+/** Kürzel, die das Studio beantwortet. `undo`/`redo` in einer Sitzung gehören dem Browser. */
+function shortcutOf(event: KeyboardEvent, session: Session | null): string | null {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey) return null;
+  const key = event.key.toLowerCase();
+  if (key === "s" && !event.shiftKey) return "save";
+  if (key === "e" && event.shiftKey) return "reveal";
+  if (key === "k" && !event.shiftKey) return session?.format && !window.getSelection()?.isCollapsed ? "link" : "menu";
+  if (session) return null;
+  if (key === "z") return event.shiftKey ? "redo" : "undo";
+  return key === "y" && !event.shiftKey ? "redo" : null;
+}
+
 export function createCanvas(ctx: CanvasContext): Canvas {
   const ids = new WeakMap<HTMLElement, string>();
   const byId = new Map<string, HTMLElement>();
   let count = 0;
   let on = false;
-  let editOn: "click" | "second" = "second";
+  let editOn: EkGitCanvasMessage["editOn"];
   let reveal = false;
   let style: HTMLStyleElement | null = null;
   let hover: Found | null = null;
@@ -114,6 +160,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
   let opening = false;
   let lastSelection = "";
   let lastGeometry = "";
+  let lastShape = "";
   let measuredAt = 0;
   let moving = false;
   let frame: number | null = null;
@@ -207,12 +254,19 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     return [...(kind === "image" ? ["replace"] : kind === "rich" ? ["edit"] : ["edit", "set_text"]), ...open];
   };
 
+  const directionOf = (el: HTMLElement): "row" | "column" => {
+    const list = el.getAttribute("data-ek-list");
+    const [a, b] = Array.from(el.parentElement?.children ?? []).filter((child) => child.getAttribute("data-ek-list") === list).map(rectOf);
+    return a && b && Math.abs(b.x - a.x) > Math.abs(b.y - a.y) ? "row" : "column";
+  };
+
   const node = (found: Found, full: boolean): EkGitCanvasNode => {
     const { el, kind, locked } = found;
     const leaf = kind !== "item" && kind !== "section";
     const link = leaf ? el.closest("a[href]") : null;
     const text = full && leaf && kind !== "image" ? ctx.text(el) : null;
     const src = el instanceof HTMLImageElement ? ctx.src(el) : "";
+    const loc = el.getAttribute(ctx.locAttr);
     return {
       id: idOf(el),
       kind,
@@ -224,6 +278,8 @@ export function createCanvas(ctx: CanvasContext): Canvas {
         .map((outer) => ({ id: idOf(outer.el), kind: outer.kind, label: label(outer.el, outer.kind) })),
       tools: toolsOf(found, ctx.session()),
       locked,
+      ...(loc && loc.length <= MAX_LOC ? { loc } : {}),
+      ...(kind === "item" ? { direction: directionOf(el) } : {}),
       ...(text !== null && text.length <= MAX_TEXT ? { text } : {}),
       // Ziel und Alt-Text ändert noch keine Bridge: erst muss das Studio sie im Quelltext auflösen können.
       ...(link ? { link: { href: clip(link.getAttribute("href")!, MAX_URL), locked: "not_supported" } } : {}),
@@ -266,6 +322,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       selected: selected && node(selected, true),
       editing,
       held,
+      ...(ctx.previewed() ? { previewing: true } : {}),
       ...(editing && session.format ? { format: session.format } : {}),
       ...(message ? { message } : {}),
     });
@@ -275,6 +332,34 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     lastSelection = json;
     lastGeometry = JSON.stringify([next.hover?.rect ?? null, next.selected?.rect ?? null]);
     watch();
+    // Andere Auswahl oder anderer Umbruch: Zeilen und Nachbarn neu melden.
+    const shape = selected ? JSON.stringify([next.selected!.id, next.selected!.text, next.previewing]) : "";
+    if (shape !== lastShape && selected && !moving) sendGeometry(true);
+    lastShape = shape;
+  };
+
+  const layout = ({ el, kind }: Found) => {
+    const leaf = kind !== "item" && kind !== "section";
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const nearby: { kind: string; rect: EkGitCanvasRect }[] = [];
+    const add = (name: string, rect: EkGitCanvasRect) => {
+      if (nearby.length < MAX_NEARBY && visible(rect)) nearby.push({ kind: name, rect });
+    };
+    // Teile der Auswahl sind keine Nachbarn. Bei Eintrag/Sektion schon: deren Inhalt soll lesbar bleiben.
+    const own = (other: Element) => leaf && (el.contains(other) || other.contains(el));
+    for (const other of all(ctx.interactive)) if (!own(other)) add("control", rectOf(other));
+    for (const other of all("img,video")) if (!own(other)) add("image", rectOf(other));
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text && nearby.length < MAX_NEARBY; text = walker.nextNode()) {
+      const parent = text.parentElement;
+      if (!parent || (text as Text).data.trim() === "" || (leaf && el.contains(parent)) || control(parent)) continue;
+      if (parent.closest(`[${ctx.uiAttr}]`) || !visible(rectOf(parent))) continue;
+      range.selectNodeContents(text);
+      for (const line of linesOf(range)) add("text", line);
+    }
+    range.selectNodeContents(el);
+    return { ...(leaf ? { lines: kind === "image" ? [rectOf(el)] : linesOf(range).slice(0, MAX_LINES) } : {}), nearby };
   };
 
   const sendGeometry = (force: boolean) => {
@@ -286,7 +371,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     if (!force && json === lastGeometry) return;
     lastGeometry = json;
     ctx.post(
-      createGitMessage("ek:git-geometry", { moving, viewport: { w: window.innerWidth, h: window.innerHeight }, ...rects }),
+      createGitMessage("ek:git-geometry", { moving, viewport: { w: window.innerWidth, h: window.innerHeight }, ...rects, ...(selected && !moving ? layout(selected) : {}) }),
     );
   };
 
@@ -319,6 +404,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
   };
 
   const pick = (found: Found | null, message?: string) => {
+    if (ctx.previewed() && ctx.previewed() !== found?.el) ctx.preview(null, null);
     selected = found;
     push(message);
   };
@@ -338,6 +424,13 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       (el) => el instanceof HTMLElement && !el.closest(`[${ctx.uiAttr}],[data-ek-git-removed]`),
     );
 
+  /** Alle Texte und Bilder in Seitenreihenfolge, auch gesperrte. */
+  const allLeaves = (): Leaf[] =>
+    all(`[${ctx.locAttr}],img`).flatMap((el) => {
+      const leaf = ctx.leaf(el);
+      return leaf?.el === el && shown(el) ? [leaf] : [];
+    });
+
   const outline = () => {
     if (!on) return;
     if (refreshTimer) clearTimeout(refreshTimer);
@@ -349,11 +442,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       isSection(el, root),
     );
     const headings = all("h1,h2,h3,h4,h5,h6").filter((el) => shown(el) && ctx.text(el) !== "");
-    const leaves: Leaf[] = [];
-    for (const el of all(`[${ctx.locAttr}],img`)) {
-      const leaf = ctx.leaf(el);
-      if (leaf?.el === el && shown(el)) leaves.push(leaf);
-    }
+    const leaves = allLeaves();
     const sectionId = (el: Element) => {
       const section = around(el).find((outer) => outer.kind === "section");
       return section ? idOf(section.el) : null;
@@ -432,7 +521,26 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     toggle(window, "resize", onMove);
   };
 
+  const follow = (el: HTMLElement | null) => {
+    opening = true;
+    try {
+      el?.click();
+    } finally {
+      opening = false;
+    }
+  };
+
+  const shortcut = (name: string) => ctx.post(createGitMessage("ek:git-shortcut", { shortcut: name }));
+
+  const runStructure = (el: HTMLElement, kind: StructureKind, action: string) => {
+    if (!describe(el, kind).tools.includes(action)) return;
+    const next = ctx.structure()?.run(el, kind, action) ?? null;
+    pick(next && refind(next));
+    outline();
+  };
+
   const stop = () => {
+    if (on) ctx.preview(null, null);
     on = false;
     held = false;
     hover = null;
@@ -475,11 +583,11 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       if (!message.enabled) {
         if (!on) return;
         stop();
-        lastSelection = "";
+        lastSelection = lastShape = "";
         ctx.post(createGitMessage("ek:git-selection", { hover: null, selected: null, editing: false, held: false }));
         return;
       }
-      editOn = message.editOn ?? "second";
+      editOn = message.editOn;
       reveal = message.reveal ?? false;
       if (!on) {
         on = true;
@@ -532,6 +640,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       }
       // Nur, was gerade angeboten wird: der Stand kann sich seit dem Klick im Studio geändert haben.
       if (!toolsOf(found, session).includes(action)) return push("not_available");
+      ctx.preview(null, null);
       if (session && session.el !== el) ctx.finish(true);
       if (action === "done" || action === "cancel") return ctx.finish(action === "done");
       if (action === "hold") {
@@ -545,17 +654,10 @@ export function createCanvas(ctx: CanvasContext): Canvas {
         return push();
       }
       if (action === "open") {
-        opening = true;
-        try {
-          control(el)?.click();
-        } finally {
-          opening = false;
-        }
+        follow(control(el));
         return push();
       }
-      const next = ctx.structure()?.run(el, kind as StructureKind, action) ?? null;
-      pick(next && refind(next));
-      outline();
+      runStructure(el, kind as StructureKind, action);
     },
     format({ command, value }) {
       if (!on || !ctx.session()?.format) return;
@@ -571,6 +673,15 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       if (composing) return push("composing");
       if (ctx.session()?.el === found.el) focusSession();
       push(ctx.setText(found.el, text) ?? undefined);
+    },
+    preview({ id, text }) {
+      if (!on) return;
+      const found = byKnownId(id);
+      if (!found) return push("gone");
+      // Nur, wo der Text danach auch übernommen werden könnte – und nicht über eine laufende Eingabe hinweg.
+      if (ctx.session() || !toolsOf(found, null).includes("set_text")) return push("not_available");
+      ctx.preview(found.el, text);
+      push();
     },
     outline,
     over(target) {
@@ -589,6 +700,12 @@ export function createCanvas(ctx: CanvasContext): Canvas {
         event.stopPropagation();
       };
       const session = ctx.session();
+      // Cmd/Strg+Klick folgt dem Link – ein einfacher Klick setzt den Cursor.
+      if ((event.metaKey || event.ctrlKey) && control(target)) {
+        swallow();
+        if (session) ctx.finish(true);
+        return follow(control(target));
+      }
       if (session) {
         // Ins editierte Element (z. B. ein <a>): Cursor setzen, nicht navigieren.
         if (session.el.contains(target)) return swallow();
@@ -597,7 +714,8 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       const leaf = ctx.leaf(target);
       const active = control(target) ?? target.closest(FIELD);
       // Menü, Akkordeon, Formular: funktioniert weiter; ein gesperrter Text darin nennt zusätzlich seinen Grund.
-      if (active && (!leaf || leaf.locked)) {
+      // Ein Link mit gesperrtem Text nicht: die Seite wäre weg, bevor jemand den Grund liest.
+      if (active && (!leaf || (leaf.locked && !active.matches("a[href]")))) {
         if (leaf) pick(leaf);
         return;
       }
@@ -606,29 +724,82 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       const found = leaf ?? find(target);
       const again = selected !== null && selected.el === found?.el;
       pick(found);
-      if (leaf && !leaf.locked && (again || event.altKey || (editOn === "click" && leaf.kind !== "image"))) {
+      const direct = editOn ? editOn === "click" : !touch;
+      if (leaf && !leaf.locked && leaf.kind !== "image" && (again || event.altKey || direct)) {
         ctx.begin(leaf, { x: event.clientX, y: event.clientY });
         push();
       }
     },
     key(event) {
-      if (ctx.session() || !selected) return false;
+      const session = ctx.session();
       const target = event.target;
-      if (target instanceof Element && target.matches(FIELD)) return false;
+      const used = () => {
+        event.preventDefault();
+        event.stopPropagation();
+        return true;
+      };
+      // In Feldern der Seite gehören alle Tasten der Seite.
+      if (!session && target instanceof Element && target.matches(FIELD)) return false;
+      const name = shortcutOf(event, session);
+      if (name) {
+        // Das Studio nimmt gleich den Fokus (Linkfeld): die Sitzung bleibt offen.
+        if (name === "link") held = true;
+        push();
+        shortcut(name);
+        return used();
+      }
+      if (event.metaKey || event.ctrlKey ? event.key.toLowerCase() !== "d" : false) return false;
+      if (!selected) return false;
+      if (event.key === "Tab" && !event.shiftKey) {
+        if (session) {
+          held = true;
+          push();
+        }
+        shortcut("tools");
+        return used();
+      }
+      if (session) return false;
+      const { el, kind } = selected;
+      const structural = kind === "item" || kind === "section";
       if (event.key === "Escape") {
         pick(null);
         return true;
       }
+      const step = /^Arrow(Up|Left)$/.test(event.key) ? -1 : /^Arrow(Down|Right)$/.test(event.key) ? 1 : 0;
+      if (structural && event.altKey && step) {
+        runStructure(el, kind, step < 0 ? "up" : "down");
+        return used();
+      }
+      if (kind === "item" && ((event.metaKey || event.ctrlKey) || /^(Delete|Backspace)$/.test(event.key))) {
+        runStructure(el, kind, event.metaKey || event.ctrlKey ? "duplicate" : "remove");
+        return used();
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return false;
+      const go = (found: Found | null | undefined) => {
+        if (!found) return used();
+        pick(found);
+        found.el.scrollIntoView({ block: "nearest" });
+        return used();
+      };
+      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        const following = step < 0 ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+        const leaves = allLeaves().filter((leaf) => leaf.el !== el && el.compareDocumentPosition(leaf.el) & following);
+        return go(step < 0 ? leaves.at(-1) : leaves[0]);
+      }
       if (event.key !== "Enter" && event.key !== "F2") return false;
-      if (selected.kind === "item" || selected.kind === "section" || selected.locked) return false;
       // Enter auf einem anderen fokussierten Link gehört der Seite.
-      const own = target === document.body || target === document.documentElement || (target instanceof Node && (selected.el.contains(target) || target.contains(selected.el)));
-      if (!own) return false;
-      event.preventDefault();
-      event.stopPropagation();
-      ctx.begin(selected as Leaf);
-      push();
-      return true;
+      if (target !== document.body && target !== document.documentElement && !(target instanceof Node && (el.contains(target) || target.contains(el)))) return false;
+      if (event.shiftKey) {
+        const outer = around(el.parentElement)[0];
+        return go(outer && refind(outer.el));
+      }
+      if (structural) return go(allLeaves().find((leaf) => el.contains(leaf.el)));
+      if (selected.locked || kind === "image") shortcut("tools");
+      else {
+        ctx.begin(selected as Leaf);
+        push();
+      }
+      return used();
     },
     idOf,
     changed: push,

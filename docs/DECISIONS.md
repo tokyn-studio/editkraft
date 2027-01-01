@@ -161,7 +161,7 @@ sie während `moving` aus (`ek:git-canvas`, `bridge-canvas.ts`). So bleibt die
 Oberfläche im Studio (Übersetzung, Design, ohne npm-Release änderbar) und die Seite
 frei von fremder UI. Ausgehandelt über `features` im `ek:git-ready`; ohne
 Einschalten gilt die bisherige Oberfläche in der Seite. Arten, Werkzeuge und
-Sperrgründe sind offene Codes, nie Sätze. Der nachgeladene Kern wächst auf ~24 KB
+Sperrgründe sind offene Codes, nie Sätze. Der nachgeladene Kern wächst auf ~26 KB
 gzip, der Einstieg für Besucher bleibt unverändert.
 
 ## Offene TODOs (Nicht-Ziele dieses Repos, bewusst verschoben)
