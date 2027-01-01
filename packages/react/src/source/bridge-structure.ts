@@ -6,6 +6,10 @@ import { createGitMessage, type GitSiteMessage } from "./git-protocol";
  * Listen verschieben / duplizieren / entfernen / hinzufügen und Sektionen der
  * Seite verschieben / aus- und einblenden.
  *
+ * Werkzeuge zeichnet allein das Studio (`bridge-canvas.ts` nennt ihm über `describe`,
+ * was geht, und führt es über `run`/`move` aus). Ein Studio ohne Auswahl-Modell
+ * bearbeitet Texte und Bilder, aber keine Listen und Sektionen.
+ *
  * Alles, was hier am DOM passiert, ist NUR VORSCHAU: Knoten werden verschoben,
  * geklont oder per Attribut ausgeblendet – nie gelöscht – und jede Operation
  * lässt sich über ihre `editId` vollständig zurücknehmen (`ek:git-revert`). Ob
@@ -32,14 +36,10 @@ export const PREVIEW_ATTR = "data-ek-git-preview";
 const REMOVED_ATTR = "data-ek-git-removed";
 /** Ausgeblendete Sektion, im Editor blass sichtbar (sonst ließe sie sich nie wieder einblenden). */
 const GHOST_ATTR = "data-ek-git-ghost";
-const TARGET_ATTR = "data-ek-git-target";
 const FLASH_ATTR = "data-ek-git-flash";
 /** Umrandungen des Auswahl-Modells (`bridge-canvas.ts`) – hier nur, damit Klone sie nicht erben. */
 export const CANVAS_ATTR = "data-ek-git-canvas";
 export const REVEAL_ATTR = "data-ek-git-reveal";
-const TOP_Z = "2147483647";
-const ACCENT = "#2563eb";
-const HIDE_DELAY_MS = 400;
 const MAX_TEXTS = 12;
 const MAX_TEXT = 200;
 const MAX_IMAGES = 12;
@@ -59,16 +59,13 @@ export const STRUCTURE_STYLES =
   `[${REMOVED_ATTR}]{display:none!important}` +
   `[${GHOST_ATTR}]{opacity:.4!important;outline:2px dashed #6b7280!important;outline-offset:-2px!important}` +
   `[${GHOST_ATTR}="hidden"]{display:block!important}` +
-  `[${TARGET_ATTR}]{outline:2px solid ${ACCENT}!important;outline-offset:2px!important}` +
   `@media (prefers-reduced-motion:no-preference){[${FLASH_ATTR}]{animation:ek-git-flash .6s ease-out}}` +
   `@keyframes ek-git-flash{from{box-shadow:0 0 0 6px rgba(37,99,235,.35)}to{box-shadow:0 0 0 0 rgba(37,99,235,0)}}`;
 
 export interface StructureContext {
-  /** Container der Bridge-UI (Top-Layer). */
-  layer: HTMLElement;
   post(message: GitSiteMessage): void;
   newEditId(): string;
-  /** Läuft gerade ein Text-Edit? Dann bleibt die Struktur-UI aus. */
+  /** Läuft gerade ein Text-Edit? */
   busy(): boolean;
   /** Text eines Elements, wie die Bridge ihn meldet. */
   renderedText(el: Node): string;
@@ -78,11 +75,10 @@ export interface StructureContext {
   isSimpleText(el: HTMLElement): boolean;
   /** `src`, wie es am ehesten im Quelltext steht. */
   sourceSrc(img: HTMLImageElement): string;
-  /** `code` = derselbe Hinweis für ein Studio, das ihn selbst formuliert (`ek:git-selection.message`). */
-  notice(el: HTMLElement, text: string, code: string): void;
-  raise(): void;
-  /** Das Studio zeichnet die Werkzeuge (`ek:git-canvas`): keine Leisten in der Seite. */
-  quiet(): boolean;
+  /** Einmaliger Hinweis, den das Studio formuliert (`ek:git-selection.message`). */
+  notice(code: string): void;
+  /** Zeichnet das Studio die Werkzeuge (`ek:git-canvas`)? Sonst bleibt hier alles aus. */
+  active(): boolean;
   /** Werkzeuge oder Aufbau der Seite haben sich geändert. */
   changed(): void;
 }
@@ -112,9 +108,11 @@ export interface Structure {
   describe(el: HTMLElement, kind: "item" | "section"): { tools: string[]; locked: string | null };
   /** Führt ein Werkzeug aus `describe` aus. Liefert das Element, das danach ausgewählt sein soll. */
   run(el: HTMLElement, kind: "item" | "section", action: string): HTMLElement | null;
+  /** Verschiebt an eine Stelle unter `siblings`. false = diese Stelle gibt es nicht. */
+  move(el: HTMLElement, kind: "item" | "section", toIndex: number): boolean;
+  /** Der Eintrag bzw. die Sektion samt Geschwistern, in Reihenfolge; leer, wenn unbekannt. */
+  siblings(el: HTMLElement, kind: "item" | "section"): HTMLElement[];
   hidden(el: HTMLElement): boolean;
-  hide(): void;
-  reposition(): void;
   destroy(): void;
 }
 
@@ -130,8 +128,6 @@ type Undo = {
 type Step = Pick<Undo, "el" | "undo">;
 type SectionInfo = { loc: string; key: string; host: boolean };
 type ItemTool = "move" | "duplicate" | "remove" | "add";
-type ListTarget = { kind: "item"; el: HTMLElement };
-type SectionTarget = { kind: "section"; el: HTMLElement };
 
 function reducedMotion(): boolean {
   try {
@@ -182,8 +178,6 @@ export function createStructure(ctx: StructureContext): Structure {
   const twins = new WeakSet<HTMLElement>();
   const asked = new Map<string, { items: HTMLElement[]; at: number }>();
   let askCount = 0;
-  /** Zuletzt überfahrenes Element: trifft die Antwort erst dann ein, erscheinen die Werkzeuge sofort. */
-  let hoverTarget: Element | null = null;
   // Originaltexte geklonter Elemente (Klon eines lokal geänderten Texts).
   const cloneOriginals = new WeakMap<HTMLElement, string>();
   // Sektion → Position im Quelltext. Einmal aus der Build-Annotation gelesen; danach
@@ -192,88 +186,7 @@ export function createStructure(ctx: StructureContext): Structure {
   const containers = new WeakMap<HTMLElement, boolean>();
   // Lokal ein-/ausgeblendet (Vorschau), abweichend vom Quelltext.
   const hiddenState = new WeakMap<HTMLElement, boolean>();
-  let item: HTMLElement | null = null;
-  let section: HTMLElement | null = null;
-  let hideTimer: ReturnType<typeof setTimeout> | null = null;
   let destroyed = false;
-
-  // --- UI ---------------------------------------------------------------------
-
-  const BUTTON =
-    "margin:0;padding:0 7px;min-width:26px;height:26px;border:0;border-radius:4px;background:transparent;" +
-    "color:#111827;font:500 12px/26px system-ui,sans-serif;cursor:pointer;white-space:nowrap";
-  const BAR =
-    `display:none;position:fixed;z-index:${TOP_Z};pointer-events:auto;box-sizing:border-box;align-items:center;gap:2px;` +
-    "padding:3px;border:1px solid #d1d5db;border-radius:8px;background:#fff;color:#111827;" +
-    "box-shadow:0 4px 16px rgba(0,0,0,.16);font:500 12px/26px system-ui,sans-serif";
-
-  const makeButton = (label: string, title: string, command: string): HTMLButtonElement => {
-    const el = document.createElement("button");
-    el.type = "button";
-    el.textContent = label;
-    el.title = title;
-    el.setAttribute("aria-label", title);
-    el.setAttribute("data-ek-git-structure", command);
-    el.style.cssText = BUTTON;
-    return el;
-  };
-  const makeBar = (label: string, buttons: HTMLElement[]): HTMLDivElement => {
-    const bar = document.createElement("div");
-    bar.setAttribute(UI_ATTR, "structure");
-    bar.setAttribute("role", "toolbar");
-    bar.setAttribute("aria-label", label);
-    bar.style.cssText = BAR;
-    bar.append(...buttons);
-    ctx.layer.appendChild(bar);
-    return bar;
-  };
-
-  const itemUp = makeButton("↑", "Move item up", "item-up");
-  const itemDown = makeButton("↓", "Move item down", "item-down");
-  const itemDuplicate = makeButton("Duplicate", "Duplicate item", "item-duplicate");
-  const itemRemove = makeButton("Remove", "Remove item", "item-remove");
-  const twinHint = document.createElement("b");
-  twinHint.textContent = "Change this item's text first, then you can move it";
-  const itemBar = makeBar("List item", [twinHint, itemUp, itemDown, itemDuplicate, itemRemove]);
-
-  const addButton = makeButton("+ Add item", "Add an item to the end of this list", "item-add");
-  const addBar = makeBar("List", [addButton]);
-
-  const sectionName = document.createElement("span");
-  sectionName.style.cssText = "padding:0 6px;color:#4b5563;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
-  const sectionUp = makeButton("↑", "Move section up", "section-up");
-  const sectionDown = makeButton("↓", "Move section down", "section-down");
-  const sectionToggle = makeButton("Hide", "Hide section", "section-toggle");
-  const sectionBar = makeBar("Section", [sectionName, sectionUp, sectionDown, sectionToggle]);
-
-  // Tastatur-Einstieg: nur bei Fokus sichtbar (am Ende der Tab-Reihenfolge der Seite).
-  const launcher = document.createElement("button");
-  launcher.type = "button";
-  launcher.setAttribute(UI_ATTR, "structure");
-  launcher.textContent = "Arrange lists and sections";
-  launcher.style.cssText =
-    `position:fixed;z-index:${TOP_Z};top:8px;left:8px;margin:0;padding:6px 10px;border:0;border-radius:6px;` +
-    `background:${ACCENT};color:#fff;font:500 13px/20px system-ui,sans-serif;pointer-events:none;opacity:0;display:none`;
-  // Unsichtbar fängt sie keine Klicks der Seite darunter ab.
-  launcher.addEventListener("focus", () => {
-    launcher.style.opacity = "1";
-    launcher.style.pointerEvents = "auto";
-  });
-  launcher.addEventListener("blur", () => {
-    launcher.style.opacity = "0";
-    launcher.style.pointerEvents = "none";
-  });
-  ctx.layer.appendChild(launcher);
-
-  const setDisabled = (button: HTMLButtonElement, disabled: boolean, title?: string) => {
-    button.disabled = disabled;
-    button.style.opacity = disabled ? ".35" : "1";
-    button.style.cursor = disabled ? "default" : "pointer";
-    if (title !== undefined) {
-      button.title = title;
-      button.setAttribute("aria-label", title);
-    }
-  };
 
   // --- Sektionen ----------------------------------------------------------------
 
@@ -325,16 +238,6 @@ export function createStructure(ctx: StructureContext): Structure {
       (child): child is HTMLElement => child instanceof HTMLElement && sections.has(child),
     );
 
-  const findSection = (target: Element): HTMLElement | null => {
-    for (let at: Element | null = target; at && at !== document.documentElement; at = at.parentElement) {
-      const parent = at.parentElement;
-      if (parent instanceof HTMLElement && parent.hasAttribute(SECTION_LIST_ATTR) && at instanceof HTMLElement) {
-        if (readContainer(parent) && sections.has(at) && !locked.has(sections.get(at)!.loc)) return at;
-      }
-    }
-    return null;
-  };
-
   const isHidden = (el: HTMLElement): boolean =>
     hiddenState.get(el) ?? (el.getAttribute(HIDDEN_MARK_ATTR) === "true" && el.hasAttribute("hidden"));
 
@@ -374,7 +277,7 @@ export function createStructure(ctx: StructureContext): Structure {
 
   /** Fragt das Studio nach allen Listen, zu denen noch keine Auskunft vorliegt. */
   const ask = () => {
-    if (!checked || !enabled || destroyed) return;
+    if (!checked || !enabled || destroyed || !ctx.active()) return;
     const now = Date.now();
     const waiting = new Set<HTMLElement>();
     for (const [id, entry] of asked) {
@@ -412,27 +315,6 @@ export function createStructure(ctx: StructureContext): Structure {
       lists.push({ id, listLoc: items[0]!.getAttribute(LIST_ATTR)!, ...(src ? { listSrc: clip(src, 80) } : {}), items: items.map(fingerprint) });
     }
     flush();
-  };
-
-  const findItem = (target: Element): HTMLElement | null => {
-    let twin: HTMLElement | null = null;
-    for (let at: Element | null = target; at; at = at.parentElement) {
-      if (!(at instanceof HTMLElement) || !at.hasAttribute(ITEM_ATTR) || !at.hasAttribute(LIST_ATTR)) continue;
-      if (at.hasAttribute(REMOVED_ATTR)) return null;
-      // Gesperrte (innere) Liste: der umgebende Eintrag kann trotzdem änderbar sein.
-      if (locked.has(at.getAttribute(LIST_ATTR) ?? "")) continue;
-      // Liste IN einem Nur-Vorschau-Eintrag: es gibt sie im Quelltext noch nicht.
-      if (at.parentElement?.closest(`[${PREVIEW_ATTR}]`)) continue;
-      // Hier ginge nichts (oder die Auskunft steht noch aus): gar nicht erst anbieten.
-      if (checked && !tools.get(at)?.size) {
-        // Ein änderbarer Eintrag darum herum geht dem Hinweis vor.
-        if (twins.has(at)) twin = at;
-        continue;
-      }
-      if (changedElsewhere(at)) continue;
-      return at;
-    }
-    return twin;
   };
 
   const listLabel = (el: HTMLElement): string | null => {
@@ -490,7 +372,6 @@ export function createStructure(ctx: StructureContext): Structure {
     clone.setAttribute(PREVIEW_ATTR, fresh ? "new" : "copy");
     const own = tools.get(source);
     if (own) tools.set(clone, own);
-    clone.removeAttribute(TARGET_ATTR);
     clone.removeAttribute(FLASH_ATTR);
     const from = [source, ...Array.from(source.querySelectorAll<HTMLElement>("*"))];
     const to = [clone, ...Array.from(clone.querySelectorAll<HTMLElement>("*"))];
@@ -564,8 +445,7 @@ export function createStructure(ctx: StructureContext): Structure {
     const ordered = [...groups.sort((a, b) => rank(a) - rank(b)).flat(), ...tail];
     if (ordered.some((node, index) => container.childNodes[index] !== node)) container.append(...ordered);
     forget(container);
-    hideBars();
-    ctx.notice(container, "The page changed, so your rearranging here is no longer shown", "page_changed");
+    ctx.notice("page_changed");
     ctx.changed();
   };
 
@@ -615,24 +495,22 @@ export function createStructure(ctx: StructureContext): Structure {
     if (el.parentNode === parent) parent.insertBefore(el, before && before.parentNode === parent ? before : null);
   };
 
-  const moveItem = (el: HTMLElement, direction: -1 | 1) => {
-    const items = listItems(el);
-    const index = items.indexOf(el);
-    const other = items[index + direction];
+  const siblings = (el: HTMLElement, kind: "item" | "section"): HTMLElement[] =>
+    kind === "item" ? listItems(el) : sections.has(el) ? sectionSiblings(el) : [];
+
+  const move = (el: HTMLElement, kind: "item" | "section", toIndex: number): boolean => {
+    const all = siblings(el, kind);
+    const index = all.indexOf(el);
+    const other = all[toIndex];
     const parent = el.parentElement;
-    if (index < 0 || !other || !parent) return;
+    if (index < 0 || !other || !parent) return false;
+    if (other === el) return true;
     const before = el.nextSibling;
     remember(parent);
-    parent.insertBefore(el, direction < 0 ? other : other.nextSibling);
-    sendListOp(
-      el,
-      "move",
-      index,
-      items.length,
-      { el, undo: putBack(el, parent, before) },
-      index + direction,
-    );
+    parent.insertBefore(el, toIndex < index ? other : other.nextSibling);
+    (kind === "item" ? sendListOp : sendSectionOp)(el, "move", index, all.length, { el, undo: putBack(el, parent, before) }, toIndex);
     flash(el);
+    return true;
   };
 
   const duplicateItem = (el: HTMLElement): HTMLElement | void => {
@@ -653,14 +531,13 @@ export function createStructure(ctx: StructureContext): Structure {
     const index = items.indexOf(el);
     if (index < 0) return;
     if (items.length <= 1) {
-      ctx.notice(el, "A list needs at least one item", "last_item");
+      ctx.notice("last_item");
       return;
     }
     remember(el.parentElement!);
     // Erst melden, dann ausblenden: danach zählt der Eintrag nicht mehr zur Liste.
     sendListOp(el, "remove", index, items.length, { el, undo: () => el.removeAttribute(REMOVED_ATTR) });
     el.setAttribute(REMOVED_ATTR, "");
-    hideBars();
   };
 
   const addItem = (el: HTMLElement): HTMLElement | void => {
@@ -672,7 +549,6 @@ export function createStructure(ctx: StructureContext): Structure {
     remember(parent);
     parent.insertBefore(clone, template.nextSibling);
     sendListOp(template, "add", items.length - 1, items.length, { el: clone, undo: () => clone.remove() });
-    showItem(clone);
     flash(clone);
     return clone;
   };
@@ -701,27 +577,6 @@ export function createStructure(ctx: StructureContext): Structure {
         ...(label ? { label } : {}),
       }),
     );
-  };
-
-  const moveSection = (el: HTMLElement, direction: -1 | 1) => {
-    const all = sectionSiblings(el);
-    const index = all.indexOf(el);
-    const other = all[index + direction];
-    const parent = el.parentElement;
-    if (index < 0 || !other || !parent) return;
-    const before = el.nextSibling;
-    remember(parent);
-    parent.insertBefore(el, direction < 0 ? other : other.nextSibling);
-    sendSectionOp(
-      el,
-      "move",
-      index,
-      all.length,
-      { el, undo: putBack(el, parent, before) },
-      index + direction,
-    );
-    flash(el);
-    showSection(el);
   };
 
   /** Blendet lokal aus/ein. Ausgeblendete Sektionen bleiben im Editor blass sichtbar. */
@@ -755,282 +610,27 @@ export function createStructure(ctx: StructureContext): Structure {
         else el.setAttribute(GHOST_ATTR, ghost);
       },
     });
-    showSection(el);
   };
 
-  // --- Anzeigen / Positionieren -----------------------------------------------------
-
-  const place = (bar: HTMLElement, top: number, left: number) => {
-    const width = bar.offsetWidth || 160;
-    const height = bar.offsetHeight || 34;
-    bar.style.top = `${Math.min(Math.max(4, top), Math.max(4, window.innerHeight - height - 4))}px`;
-    bar.style.left = `${Math.min(Math.max(4, left), Math.max(4, window.innerWidth - width - 4))}px`;
-  };
-
-  const reposition = () => {
-    if (item && item.isConnected && (itemBar.style.display !== "none" || addBar.style.display !== "none")) {
-      const rect = item.getBoundingClientRect();
-      place(itemBar, rect.top + 4, rect.right - (itemBar.offsetWidth || 200) - 4);
-      const items = listItems(item);
-      const last = items[items.length - 1];
-      if (last) {
-        const lastRect = last.getBoundingClientRect();
-        place(addBar, lastRect.bottom + 4, lastRect.left);
-      }
-    }
-    if (section && section.isConnected && sectionBar.style.display !== "none") {
-      const rect = section.getBoundingClientRect();
-      const height = sectionBar.offsetHeight || 34;
-      // Im sichtbaren Teil der Sektion halten (hohe Sektionen: am oberen Fensterrand).
-      place(sectionBar, Math.min(Math.max(rect.top + 4, 4), rect.bottom - height - 4), rect.left + 4);
-    }
-  };
-
-  const mark = (el: HTMLElement | null, previous: HTMLElement | null) => {
-    if (previous && previous !== el) previous.removeAttribute(TARGET_ATTR);
-  };
-
-  function showItem(el: HTMLElement) {
-    if (ctx.quiet()) return;
-    mark(el, item);
-    item = el;
-    const items = listItems(el);
-    const index = items.indexOf(el);
-    // Was das Studio ablehnen würde, fehlt ganz; gesperrt ist nur, was an DIESER Stelle nicht geht.
-    const offer = (button: HTMLButtonElement, tool: ItemTool, disabled: boolean, title?: string) => {
-      const allowed = can(el, tool);
-      setDisabled(button, disabled || !allowed, title);
-      button.style.display = allowed ? "" : "none";
-      return allowed;
-    };
-    const offered = [
-      offer(itemUp, "move", index <= 0),
-      offer(itemDown, "move", index < 0 || index >= items.length - 1),
-      offer(itemDuplicate, "duplicate", false),
-      offer(itemRemove, "remove", items.length <= 1, items.length <= 1 ? "A list needs at least one item" : "Remove item"),
-    ].includes(true);
-    twinHint.hidden = offered;
-    const adds = offer(addButton, "add", false);
-    if (itemBar.style.display === "none" && addBar.style.display === "none") ctx.raise();
-    itemBar.style.display = offered || twins.has(el) ? "flex" : "none";
-    addBar.style.display = adds ? "flex" : "none";
-    reposition();
-  }
-
-  function showSection(el: HTMLElement) {
-    if (ctx.quiet()) return;
-    mark(el, section);
-    section = el;
-    const info = sections.get(el);
-    const all = sectionSiblings(el);
-    const index = all.indexOf(el);
-    const hidden = isHidden(el);
-    sectionName.textContent = `${hidden ? "Hidden: " : ""}${sectionLabel(el) ?? "Section"}`;
-    setDisabled(sectionUp, index <= 0);
-    setDisabled(sectionDown, index < 0 || index >= all.length - 1);
-    sectionToggle.textContent = hidden ? "Show" : "Hide";
-    setDisabled(
-      sectionToggle,
-      !info?.host,
-      !info?.host ? "Hiding this section needs a change by your developer" : hidden ? "Show section" : "Hide section",
-    );
-    if (sectionBar.style.display === "none") ctx.raise();
-    sectionBar.style.display = "flex";
-    reposition();
-  }
-
-  function hideBars() {
-    if (hideTimer) clearTimeout(hideTimer);
-    hideTimer = null;
-    item?.removeAttribute(TARGET_ATTR);
-    section?.removeAttribute(TARGET_ATTR);
-    item = null;
-    section = null;
-    itemBar.style.display = "none";
-    addBar.style.display = "none";
-    sectionBar.style.display = "none";
-  }
-
-  const inUi = (target: EventTarget | null): boolean =>
-    target instanceof Node && (itemBar.contains(target) || addBar.contains(target) || sectionBar.contains(target));
-
+  // Seit der letzten Anfrage nachgeladene Liste.
   const onMouseOver = (event: MouseEvent) => {
-    if (!enabled) return;
-    if (ctx.busy()) {
-      hideBars();
-      return;
-    }
-    const target = event.target;
-    if (inUi(target)) {
-      if (hideTimer) clearTimeout(hideTimer);
-      hideTimer = null;
-      return;
-    }
-    if (!(target instanceof Element) || target.closest(`[${UI_ATTR}]`)) return;
-    hoverTarget = target;
-    // Seit der letzten Anfrage nachgeladene Liste.
-    const listed = checked ? target.closest<HTMLElement>(`[${ITEM_ATTR}][${LIST_ATTR}]`) : null;
+    const listed = checked && event.target instanceof Element ? event.target.closest<HTMLElement>(`[${ITEM_ATTR}][${LIST_ATTR}]`) : null;
     if (listed && !tools.has(listed)) ask();
-    const nextItem = findItem(target);
-    const nextSection = findSection(target);
-    if (nextItem || nextSection) {
-      if (hideTimer) clearTimeout(hideTimer);
-      hideTimer = null;
-    }
-    if (nextItem) showItem(nextItem);
-    else if (item && nextSection) {
-      // Zeiger hat die Liste verlassen, steht aber weiter in einer Sektion.
-      item.removeAttribute(TARGET_ATTR);
-      item = null;
-      itemBar.style.display = "none";
-      addBar.style.display = "none";
-    }
-    if (nextSection) showSection(nextSection);
-    if (!nextItem && !nextSection && (item || section) && !hideTimer) hideTimer = setTimeout(hideBars, HIDE_DELAY_MS);
   };
-
-  const onFocusIn = (event: FocusEvent) => {
-    if (!enabled || ctx.busy() || inUi(event.target) || !(event.target instanceof Element)) return;
-    if (event.target.closest(`[${UI_ATTR}]`)) return;
-    const nextItem = findItem(event.target);
-    const nextSection = findSection(event.target);
-    if (nextItem) showItem(nextItem);
-    if (nextSection) showSection(nextSection);
-  };
-
-  const run = (command: string) => {
-    if (command.startsWith("item") && item) {
-      if (command === "item-up") moveItem(item, -1);
-      else if (command === "item-down") moveItem(item, 1);
-      else if (command === "item-duplicate") duplicateItem(item);
-      else if (command === "item-remove") removeItem(item);
-      else if (command === "item-add") addItem(item);
-      if (item?.isConnected && !item.hasAttribute(REMOVED_ATTR)) showItem(item);
-    } else if (command.startsWith("section") && section) {
-      if (command === "section-up") moveSection(section, -1);
-      else if (command === "section-down") moveSection(section, 1);
-      else if (command === "section-toggle") toggleSection(section);
-    }
-  };
-
-  const onBarClick = (event: MouseEvent) => {
-    const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("[data-ek-git-structure]") : null;
-    if (!button || button.disabled) return;
-    event.preventDefault();
-    event.stopPropagation();
-    run(button.getAttribute("data-ek-git-structure") ?? "");
-    // Die Schaltfläche kann jetzt gesperrt sein (Eintrag steht am Rand) – Fokus halten.
-    if (button.disabled) (button.parentElement?.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? button).focus();
-  };
-
-  /** Alle Struktur-Ziele der Seite in Dokumentreihenfolge (für die Tastatur-Navigation). */
-  const targets = (): (ListTarget | SectionTarget)[] => {
-    const found: (ListTarget | SectionTarget)[] = [];
-    for (const container of Array.from(document.querySelectorAll<HTMLElement>(`[${SECTION_LIST_ATTR}]`))) {
-      if (readContainer(container)) {
-        for (const el of sectionSiblingsOf(container)) {
-          if (!locked.has(sections.get(el)!.loc)) found.push({ kind: "section", el });
-        }
-      }
-    }
-    for (const el of Array.from(document.querySelectorAll<HTMLElement>(`[${ITEM_ATTR}][${LIST_ATTR}]`))) {
-      if (findItem(el) === el && (!checked || tools.get(el)?.size)) found.push({ kind: "item", el });
-    }
-    return found.sort((a, b) =>
-      a.el === b.el ? 0 : a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
-    );
-  };
-
-  function sectionSiblingsOf(container: HTMLElement): HTMLElement[] {
-    return Array.from(container.children).filter(
-      (child): child is HTMLElement => child instanceof HTMLElement && sections.has(child),
-    );
-  }
-
-  const focusTarget = (target: ListTarget | SectionTarget) => {
-    hideBars();
-    target.el.setAttribute(TARGET_ATTR, "");
-    try {
-      target.el.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
-    } catch {
-      // siehe flash()
-    }
-    if (target.kind === "item") {
-      showItem(target.el);
-      const owner = findSection(target.el);
-      if (owner) showSection(owner);
-    } else showSection(target.el);
-    const bar = target.kind === "section" ? sectionBar : itemBar.querySelector("button:not(:disabled)") ? itemBar : addBar;
-    bar.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
-  };
-
-  /** Pfeiltasten in einer Leiste: links/rechts = Schaltflächen, hoch/runter = voriges/nächstes Ziel. */
-  const onBarKeyDown = (event: KeyboardEvent) => {
-    const bar = event.currentTarget as HTMLElement;
-    const buttons = Array.from(bar.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
-    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-      event.preventDefault();
-      const next = buttons[(at + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length];
-      next?.focus();
-    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      const current = bar === sectionBar ? section : item;
-      const all = targets().filter((target) => (bar === sectionBar ? target.kind === "section" : target.kind === "item"));
-      const index = all.findIndex((target) => target.el === current);
-      const next = all[index + (event.key === "ArrowDown" ? 1 : -1)];
-      if (next) focusTarget(next);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      hideBars();
-      launcher.focus();
-    } else return;
-    event.stopPropagation();
-  };
-
-  const onLauncherClick = (event: MouseEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const first = targets()[0];
-    if (first) focusTarget(first);
-    else ctx.notice(launcher, "This page has no lists or sections that can be arranged here", "nothing_to_arrange");
-  };
-
-  const onFocusOut = (event: FocusEvent) => {
-    // Fokus verlässt die Leisten ganz (nicht per Zeiger bedient) → nach kurzer Zeit ausblenden.
-    if (inUi(event.relatedTarget) || event.relatedTarget === launcher) return;
-    if (!hideTimer) hideTimer = setTimeout(hideBars, HIDE_DELAY_MS);
-  };
-
-  const bars = [itemBar, addBar, sectionBar];
-  for (const bar of bars) {
-    bar.addEventListener("click", onBarClick);
-    bar.addEventListener("keydown", onBarKeyDown);
-    bar.addEventListener("focusout", onFocusOut);
-    // Klick nimmt der Seite nicht den Fokus/die Auswahl weg.
-    bar.addEventListener("mousedown", (event) => event.preventDefault());
-  }
-  launcher.addEventListener("click", onLauncherClick);
   document.addEventListener("mouseover", onMouseOver, true);
-  document.addEventListener("focusin", onFocusIn, true);
-  window.addEventListener("resize", reposition);
-
-  const showLauncher = () => {
-    launcher.style.display = !ctx.quiet() && targets().length > 0 ? "block" : "none";
-  };
 
   const scan = () => {
-    if (destroyed || !enabled) return;
+    if (destroyed || !enabled || !ctx.active()) return;
     ask();
-    showLauncher();
     for (const container of Array.from(document.querySelectorAll<HTMLElement>(`[${SECTION_LIST_ATTR}]`))) {
       if (!readContainer(container)) continue;
-      for (const el of sectionSiblingsOf(container)) {
+      for (const el of Array.from(container.children)) {
+        if (!(el instanceof HTMLElement) || !sections.has(el)) continue;
         if (el.getAttribute(HIDDEN_MARK_ATTR) !== "true" || !el.hasAttribute("hidden")) continue;
         if (hiddenState.has(el) || el.hasAttribute(GHOST_ATTR)) continue;
         // Blass anzeigen, damit „Show" erreichbar ist. Zeigt das CSS der Seite die
         // Sektion trotz `hidden` (z. B. `display:flex` per Klasse), bleibt sie wie
-        // sie ist – der Griff nennt sie trotzdem „Hidden".
+        // sie ist – `hidden` in der Gliederung nennt sie trotzdem.
         el.setAttribute(GHOST_ATTR, "hidden");
       }
     }
@@ -1054,11 +654,6 @@ export function createStructure(ctx: StructureContext): Structure {
     if (!Array.from(undos.values()).some((other) => other.container === record.container)) {
       forget(record.container);
     } else own(record.container);
-    if (item && (!item.isConnected || item.hasAttribute(REMOVED_ATTR))) hideBars();
-    else {
-      if (item) showItem(item);
-      if (section) showSection(section);
-    }
     return record;
   };
 
@@ -1071,7 +666,7 @@ export function createStructure(ctx: StructureContext): Structure {
       if (!info || locked.has(info.loc)) return lock("managed_by_developer");
       const all = sectionSiblings(el);
       const index = all.indexOf(el);
-      const possible = [index > 0 && "up", index < all.length - 1 && "down", info.host && (isHidden(el) ? "show" : "hide")];
+      const possible = [all.length > 1 && "move", index > 0 && "up", index < all.length - 1 && "down", info.host && (isHidden(el) ? "show" : "hide")];
       return { tools: possible.filter((tool) => tool !== false), locked: null };
     }
     if (el.parentElement?.closest(`[${PREVIEW_ATTR}]`)) return lock("unsaved_item");
@@ -1084,10 +679,11 @@ export function createStructure(ctx: StructureContext): Structure {
     }
     if (changedElsewhere(el)) return lock("save_first");
     const index = items.indexOf(el);
-    const move = can(el, "move");
+    const movable = can(el, "move");
     const possible = [
-      move && index > 0 && "up",
-      move && index < items.length - 1 && "down",
+      movable && items.length > 1 && "move",
+      movable && index > 0 && "up",
+      movable && index < items.length - 1 && "down",
       can(el, "duplicate") && "duplicate",
       can(el, "remove") && items.length > 1 && "remove",
       can(el, "add") && "add",
@@ -1100,17 +696,22 @@ export function createStructure(ctx: StructureContext): Structure {
     hidden: isHidden,
     run(el, kind, action) {
       if (!describe(el, kind).tools.includes(action)) return el;
+      if (action === "up" || action === "down") {
+        const index = siblings(el, kind).indexOf(el);
+        move(el, kind, index + (action === "up" ? -1 : 1));
+        return el;
+      }
       if (kind === "section") {
-        if (action === "up" || action === "down") moveSection(el, action === "up" ? -1 : 1);
-        else toggleSection(el);
+        toggleSection(el);
         return el;
       }
       if (action === "duplicate") return duplicateItem(el) ?? el;
       if (action === "add") return addItem(el) ?? el;
-      if (action === "remove") removeItem(el);
-      else moveItem(el, action === "up" ? -1 : 1);
-      return action === "remove" ? null : el;
+      removeItem(el);
+      return null;
     },
+    move,
+    siblings,
     allow(lists) {
       if (destroyed || !enabled || !checked) return;
       for (const { id, add, items } of lists) {
@@ -1128,21 +729,13 @@ export function createStructure(ctx: StructureContext): Structure {
           if (open && !allowed.length && look[10] !== "]" && looks.filter((other) => other === look)[1]) twins.add(el);
         });
       }
-      showLauncher();
       ctx.changed();
-      if (ctx.busy() || item || !hoverTarget?.isConnected) return;
-      const under = findItem(hoverTarget);
-      if (under) showItem(under);
     },
     setEnabled(next, withCheck) {
       if (destroyed || (enabled === next && checked === withCheck)) return;
       enabled = next;
       checked = withCheck;
-      if (next) scan();
-      else {
-        hideBars();
-        launcher.style.display = "none";
-      }
+      scan();
       ctx.changed();
     },
     revert: (editId) => revert(editId) !== null,
@@ -1150,8 +743,7 @@ export function createStructure(ctx: StructureContext): Structure {
       const record = revert(editId);
       if (!record) return false;
       locked.add(record.lockKey);
-      hideBars();
-      ctx.notice(record.el.isConnected ? record.el : record.container, "This part is managed by your developer and can't be rearranged here", "managed_by_developer");
+      ctx.notice("managed_by_developer");
       return true;
     },
     compare(a, b) {
@@ -1169,14 +761,9 @@ export function createStructure(ctx: StructureContext): Structure {
       return target.closest(`[${PREVIEW_ATTR}]`) !== null;
     },
     scan,
-    hide: hideBars,
-    reposition,
     destroy() {
       destroyed = true;
-      hideBars();
       document.removeEventListener("mouseover", onMouseOver, true);
-      document.removeEventListener("focusin", onFocusIn, true);
-      window.removeEventListener("resize", reposition);
       // Offene Vorschauen zurücknehmen (neueste zuerst): die Seite steht wieder wie geliefert.
       for (const [editId, record] of Array.from(undos).reverse()) {
         try {
@@ -1188,9 +775,6 @@ export function createStructure(ctx: StructureContext): Structure {
       }
       for (const container of Array.from(observers.keys())) forget(container);
       document.querySelectorAll(`[${GHOST_ATTR}]`).forEach((el) => el.removeAttribute(GHOST_ATTR));
-      document.querySelectorAll(`[${TARGET_ATTR}]`).forEach((el) => el.removeAttribute(TARGET_ATTR));
-      for (const bar of bars) bar.remove();
-      launcher.remove();
     },
   };
 }

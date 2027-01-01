@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, useState } from "react";
 import { render, cleanup, fireEvent } from "@testing-library/react";
-import { createMessage, parseMessage } from "@editkraft/schema";
+import { createMessage, parseMessage, type EkGitCanvasNode, type EkGitSelectionMessage } from "@editkraft/schema";
 import { EditkraftSourceBridge } from "./bridge";
 import { loadBridgeCore } from "./bridge-entry";
 
@@ -55,17 +55,41 @@ function Page({ team = ["Ada", "Bob", "Cyd"] }: { team?: string[] }) {
 
 const names = () => Array.from(document.querySelectorAll("li:not([data-ek-git-removed]) h3")).map((el) => el.textContent);
 const headings = () => Array.from(document.querySelectorAll("main > section")).map((el) => el.querySelector("h1,h2")!.textContent);
-const button = (command: string) => document.querySelector<HTMLButtonElement>(`[data-ek-git-structure="${command}"]`)!;
-const visible = (command: string) => (button(command)?.parentElement?.style.display ?? "none") !== "none";
 const sent = (type: string) =>
   post.mock.calls.map((call) => call[0]).filter((message) => message.type === type);
-const over = (el: Element) => fireEvent.mouseOver(el);
+const last = () => sent("ek:git-selection").at(-1) as EkGitSelectionMessage;
+type Kind = "item" | "section";
+let under: Element;
+const over = (el: Element) => {
+  under = el;
+  fireEvent.mouseOver(el);
+};
+/** Der Eintrag bzw. die Sektion um das zuletzt überfahrene Element, ausgewählt wie vom Studio. */
+function target(kind: Kind): EkGitCanvasNode | null {
+  fromStudio(createMessage("ek:git-select", { id: null }));
+  fireEvent.mouseOver(document.body);
+  fireEvent.mouseOver(under);
+  const hover = last().hover;
+  const id = hover?.kind === kind ? hover.id : hover?.ancestors.find((outer) => outer.kind === kind)?.id;
+  if (!id) return null;
+  fromStudio(createMessage("ek:git-select", { id }));
+  return last().selected;
+}
+const tools = (kind: Kind = "item") => target(kind)?.tools ?? [];
+const run = (action: string, kind: Kind = "item") => {
+  const node = target(kind)!;
+  expect(node.tools).toContain(action);
+  fromStudio(createMessage("ek:git-action", { id: node.id, action: action as "up" }));
+};
 const item = (name: string) => Array.from(document.querySelectorAll("li h3")).find((el) => el.textContent === name)!;
+
+const canvas = () => fromStudio(createMessage("ek:git-canvas", { enabled: true, editOn: "second" }));
 
 function start(enabled = true) {
   const view = render(<Page />);
   fromStudio(createMessage("ek:git-hello", {}));
   if (enabled) fromStudio(createMessage("ek:git-structure", { enabled: true }));
+  canvas();
   return view;
 }
 
@@ -84,19 +108,31 @@ afterEach(() => {
 });
 
 describe("Struktur: Freischaltung", () => {
-  it("ohne ek:git-structure erscheinen keine Werkzeuge", () => {
+  it("ohne ek:git-structure gibt es keine Werkzeuge", () => {
     start(false);
     over(item("Ada"));
-    expect(visible("item-up")).toBe(false);
+    expect(target("item")).toMatchObject({ tools: [], locked: "not_enabled" });
     expect(document.querySelector("[data-ek-git-ghost]")).toBeNull();
   });
 
-  it("enabled:false blendet sie wieder aus", () => {
+  it("enabled:false nimmt sie wieder weg", () => {
     start();
     over(item("Ada"));
-    expect(visible("item-up")).toBe(true);
+    expect(tools()).toContain("down");
     fromStudio(createMessage("ek:git-structure", { enabled: false }));
-    expect(visible("item-up")).toBe(false);
+    expect(tools()).toEqual([]);
+  });
+
+  it("ein Studio ohne Auswahl-Modell: nichts wird gefragt, gezeigt oder gezeichnet – bis es sich einschaltet", () => {
+    render(<Page />);
+    fromStudio(createMessage("ek:git-hello", {}));
+    fromStudio(createMessage("ek:git-structure", { enabled: true, checked: true }));
+    fireEvent.mouseOver(item("Ada"));
+    expect(sent("ek:git-lists")).toEqual([]);
+    expect(document.querySelector("[data-ek-git-ghost]")).toBeNull();
+    canvas();
+    expect(sent("ek:git-lists")).toHaveLength(1);
+    expect(document.querySelector("[data-ek-git-ghost]")).not.toBeNull();
   });
 });
 
@@ -107,7 +143,7 @@ describe("Struktur: Listen", () => {
     section.insertAdjacentHTML("afterbegin", "<h2>Page title</h2>");
     section.insertAdjacentHTML("beforeend", "<h2>Next topic</h2>");
     over(item("Cyd"));
-    fireEvent.click(button("item-up"));
+    run("up");
     expect(sent("ek:git-list-op")[0].label).toBe("Our team");
   });
 
@@ -115,7 +151,7 @@ describe("Struktur: Listen", () => {
     start();
     const before = document.querySelector("ul")!.innerHTML;
     over(item("Cyd"));
-    fireEvent.click(button("item-up"));
+    run("up");
     expect(names()).toEqual(["Ada", "Cyd", "Bob"]);
     const [message] = sent("ek:git-list-op");
     expect(message).toMatchObject({
@@ -130,14 +166,14 @@ describe("Struktur: Listen", () => {
     });
     expect(parseMessage(message)).toEqual(message);
     fromStudio(createMessage("ek:git-revert", { editId: message.editId }));
-    document.querySelectorAll("li, h3").forEach((el) => ["flash", "hover"].forEach((n) => el.removeAttribute(`data-ek-git-${n}`)));
+    document.querySelectorAll("li, h3").forEach((el) => ["flash", "hover", "canvas"].forEach((n) => el.removeAttribute(`data-ek-git-${n}`)));
     expect(document.querySelector("ul")!.innerHTML).toBe(before);
   });
 
   it("dupliziert ohne doppelte ids; Texte im Klon sind nicht editierbar", () => {
     start();
     over(item("Ada"));
-    fireEvent.click(button("item-duplicate"));
+    run("duplicate");
     expect(names()).toEqual(["Ada", "Ada", "Bob", "Cyd"]);
     expect(document.querySelectorAll("#m0")).toHaveLength(1);
     const clone = document.querySelector("[data-ek-git-preview]")!;
@@ -151,7 +187,7 @@ describe("Struktur: Listen", () => {
     start();
     for (const name of ["Ada", "Bob"]) {
       over(item(name));
-      fireEvent.click(button("item-remove"));
+      run("remove");
     }
     expect(names()).toEqual(["Cyd"]);
     expect(document.querySelectorAll("li")).toHaveLength(3);
@@ -160,13 +196,13 @@ describe("Struktur: Listen", () => {
       ["remove", 0, 2],
     ]);
     over(item("Cyd"));
-    expect(button("item-remove").disabled).toBe(true);
+    expect(tools()).toEqual(["duplicate", "add"]);
   });
 
   it("fügt am Ende einen Eintrag mit Platzhaltern hinzu", () => {
     start();
     over(item("Ada"));
-    fireEvent.click(button("item-add"));
+    run("add");
     expect(names()).toEqual(["Ada", "Bob", "Cyd", "New item"]);
     expect(sent("ek:git-list-op")[0]).toMatchObject({ op: "add", index: 2, count: 3 });
   });
@@ -174,8 +210,8 @@ describe("Struktur: Listen", () => {
   it("Zurücknehmen einer früheren Operation nimmt die späteren derselben Liste mit", () => {
     start();
     over(item("Ada"));
-    fireEvent.click(button("item-down"));
-    fireEvent.click(button("item-down"));
+    run("down");
+    run("down");
     expect(names()).toEqual(["Bob", "Cyd", "Ada"]);
     const [first] = sent("ek:git-list-op");
     fromStudio(createMessage("ek:git-revert", { editId: first.editId }));
@@ -185,29 +221,29 @@ describe("Struktur: Listen", () => {
   it("mark-unresolvable nimmt zurück und sperrt die Liste", () => {
     start();
     over(item("Ada"));
-    fireEvent.click(button("item-down"));
+    run("down");
     fromStudio(
       createMessage("ek:git-mark-unresolvable", { editIds: [sent("ek:git-list-op")[0].editId], reason: "not-a-list" }),
     );
     expect(names()).toEqual(["Ada", "Bob", "Cyd"]);
     over(item("Ada"));
-    expect(visible("item-up")).toBe(false);
+    expect(target("item")).toMatchObject({ tools: [], locked: "managed_by_developer" });
     // Die Sektion darum bleibt bedienbar.
-    expect(visible("section-up")).toBe(true);
+    expect(tools("section")).toContain("up");
   });
 
   it("Text-Edits melden nach einem Verschieben die Position im QUELLTEXT", () => {
     start();
     over(item("Cyd"));
-    fireEvent.click(button("item-up"));
-    fireEvent.click(button("item-up"));
+    run("up");
+    run("up");
     expect(names()).toEqual(["Cyd", "Ada", "Bob"]);
     over(item("Ada"));
-    fireEvent.click(button("item-duplicate"));
-    const link = item("Cyd").parentElement!.querySelector("a")!;
-    fireEvent.click(link, { altKey: true });
-    link.textContent = "Read more";
-    fireEvent.keyDown(link, { key: "Enter" });
+    run("duplicate");
+    over(item("Cyd").parentElement!.querySelector("a")!);
+    fireEvent.mouseOver(document.body);
+    fireEvent.mouseOver(under);
+    fromStudio(createMessage("ek:git-set-text", { id: last().hover!.id, text: "Read more" }));
     expect(sent("ek:git-text-edit")[0]).toMatchObject({
       oldText: "More",
       occurrence: { index: 2, total: 3 },
@@ -215,24 +251,10 @@ describe("Struktur: Listen", () => {
     });
     // Der Fingerabdruck nennt weiter den Originaltext.
     over(item("Cyd"));
-    fireEvent.click(button("item-down"));
+    run("down");
     expect(sent("ek:git-list-op").at(-1).itemFingerprint.texts).toEqual(["Cyd", "More"]);
   });
 
-  it("Tastatur: Einstieg, Pfeiltasten zum nächsten Eintrag, Escape zurück", () => {
-    start();
-    const launcher = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Arrange lists and sections")!;
-    expect(launcher.style.pointerEvents).toBe("none");
-    act(() => launcher.focus());
-    expect(launcher.style.opacity).toBe("1");
-    fireEvent.click(launcher);
-    expect(button("section-down").parentElement!.contains(document.activeElement)).toBe(true);
-    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
-    expect(button("section-up").parentElement!.textContent).toContain("Our team");
-    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    expect(document.activeElement).toBe(launcher);
-    expect(visible("section-up")).toBe(false);
-  });
 });
 
 describe("Struktur: die Seite rendert neu", () => {
@@ -257,6 +279,7 @@ describe("Struktur: die Seite rendert neu", () => {
     render(<Live byIndex={byIndex} />);
     fromStudio(createMessage("ek:git-hello", {}));
     fromStudio(createMessage("ek:git-structure", { enabled: true }));
+    canvas();
   };
   const rerender = async (team: string[]) => {
     await act(async () => setTeam(team));
@@ -266,7 +289,7 @@ describe("Struktur: die Seite rendert neu", () => {
   it("ein verschobener, von der Seite entfernter Eintrag kommt beim Zurücknehmen nicht wieder", async () => {
     live();
     over(item("Bob"));
-    fireEvent.click(button("item-up"));
+    run("up");
     act(() => setTeam(["Ada", "Cyd"]));
     // Noch vor dem Aufräumen: die Rücknahme setzt den gelösten Knoten nicht wieder ein.
     fromStudio(createMessage("ek:git-revert", { editId: sent("ek:git-list-op")[0].editId }));
@@ -278,13 +301,13 @@ describe("Struktur: die Seite rendert neu", () => {
   it("Klone verschwinden, neue Reihenfolge der Seite gilt", async () => {
     live();
     over(item("Bob"));
-    fireEvent.click(button("item-duplicate"));
+    run("duplicate");
     await rerender(["Ada"]);
     expect(names()).toEqual(["Ada"]);
     await rerender(["Dan", "Ada", "Bob"]);
     expect(names()).toEqual(["Dan", "Ada", "Bob"]);
     over(item("Bob"));
-    fireEvent.click(button("item-up"));
+    run("up");
     await rerender(["Eve", "Dan", "Ada", "Bob"]);
     expect(names()).toEqual(["Eve", "Dan", "Ada", "Bob"]);
   });
@@ -292,7 +315,7 @@ describe("Struktur: die Seite rendert neu", () => {
   it("derselbe Knoten zeigt einen anderen Eintrag (Index-Keys): Entfernen gilt nicht mehr", async () => {
     live(true);
     over(item("Ada"));
-    fireEvent.click(button("item-remove"));
+    run("remove");
     await act(async () => {});
     expect(names()).toEqual(["Bob", "Cyd"]);
     await rerender(["Xia", "Yan", "Zoe"]);
@@ -312,8 +335,9 @@ describe("Struktur: die Seite rendert neu", () => {
     );
     fromStudio(createMessage("ek:git-hello", {}));
     fromStudio(createMessage("ek:git-structure", { enabled: true }));
+    canvas();
     over(document.querySelector("li")!);
-    fireEvent.click(button("item-down"));
+    run("down");
     expect(sent("ek:git-list-op")[0].itemFingerprint).toEqual({ texts: ["Ada – Dev"], images: [] });
   });
 });
@@ -322,7 +346,7 @@ describe("Struktur: Sektionen", () => {
   it("verschiebt eine Komponente und nennt deren Dateien", () => {
     start();
     over(document.querySelector("main > section:nth-of-type(2) h2")!);
-    fireEvent.click(button("section-up"));
+    run("up", "section");
     expect(headings()).toEqual(["Our team", "Welcome", "Archive"]);
     const [message] = sent("ek:git-section-op");
     expect(message).toMatchObject({
@@ -337,7 +361,8 @@ describe("Struktur: Sektionen", () => {
     });
     expect(parseMessage(message)).toEqual(message);
     // Komponenten lassen sich nicht ausblenden.
-    expect(button("section-toggle").disabled).toBe(true);
+    over(document.querySelector("main > section:nth-of-type(1) h2")!);
+    expect(tools("section")).toEqual(["move", "down"]);
     fromStudio(createMessage("ek:git-revert", { editId: message.editId }));
     expect(headings()).toEqual(["Welcome", "Our team", "Archive"]);
   });
@@ -346,10 +371,10 @@ describe("Struktur: Sektionen", () => {
     start();
     const hero = document.querySelector("#hero")!;
     over(hero);
-    fireEvent.click(button("section-toggle"));
+    run("hide", "section");
     expect(hero.hasAttribute("data-ek-git-ghost")).toBe(true);
     expect(sent("ek:git-section-op")[0]).toMatchObject({ op: "hide", sectionLoc: "app/page.tsx:4:6" });
-    expect(button("section-toggle").textContent).toBe("Show");
+    expect(tools("section")).toContain("show");
     fromStudio(createMessage("ek:git-revert", { editId: sent("ek:git-section-op")[0].editId }));
     expect(hero.hasAttribute("data-ek-git-ghost")).toBe(false);
   });
@@ -359,7 +384,7 @@ describe("Struktur: Sektionen", () => {
     const archive = document.querySelector("main > section:nth-of-type(3)")!;
     expect(archive.getAttribute("data-ek-git-ghost")).toBe("hidden");
     over(archive);
-    fireEvent.click(button("section-toggle"));
+    run("show", "section");
     expect(archive.hasAttribute("hidden")).toBe(false);
     const [message] = sent("ek:git-section-op");
     expect(message.op).toBe("show");
@@ -377,24 +402,24 @@ describe("Struktur: Sektionen", () => {
     );
     fromStudio(createMessage("ek:git-hello", {}));
     fromStudio(createMessage("ek:git-structure", { enabled: true }));
+    canvas();
     over(document.querySelector("main > section")!);
-    expect(visible("section-up")).toBe(false);
+    expect(target("section")).toMatchObject({ tools: [], locked: "managed_by_developer" });
   });
 
   it("räumt beim Abbau alles auf", () => {
     const view = start();
     over(item("Cyd"));
-    fireEvent.click(button("item-up"));
+    run("up");
     const list = document.querySelector("ul")!;
     view.unmount();
     expect(Array.from(list.querySelectorAll("h3")).map((el) => el.textContent)).toEqual(["Ada", "Bob", "Cyd"]);
-    expect(document.querySelector("[data-ek-git-structure]")).toBeNull();
+    expect(document.querySelector("[data-ek-git-ui]")).toBeNull();
   });
 });
 
 describe("Struktur: nur anbieten, was das Studio erlaubt (`checked`)", () => {
-  const shown = (command: string) => visible(command) && button(command).style.display !== "none";
-  const bar = () => ["item-up", "item-down", "item-duplicate", "item-remove", "item-add"].filter(shown);
+  const bar = () => tools("item");
   const answer = (add: boolean, ...items: ("move" | "duplicate" | "remove")[][]) => {
     const { lists } = sent("ek:git-lists").at(-1);
     fromStudio(createMessage("ek:git-list-tools", { lists: [{ id: lists[0].id, add, items }] }));
@@ -403,10 +428,11 @@ describe("Struktur: nur anbieten, was das Studio erlaubt (`checked`)", () => {
     const view = render(page);
     fromStudio(createMessage("ek:git-hello", {}));
     fromStudio(createMessage("ek:git-structure", { enabled: true, checked: true }));
+    canvas();
     return view;
   };
 
-  it("fragt einmal nach allen Listen; bis zur Antwort keine Werkzeuge, danach sofort unter dem Zeiger", () => {
+  it("fragt einmal nach allen Listen; bis zur Antwort keine Werkzeuge, danach sofort", () => {
     begin();
     const [message, ...more] = sent("ek:git-lists");
     expect(more).toEqual([]);
@@ -423,16 +449,17 @@ describe("Struktur: nur anbieten, was das Studio erlaubt (`checked`)", () => {
     expect(sent("ek:git-lists")).toHaveLength(1);
     expect(bar()).toEqual([]);
     // Die Sektion darum herum ist davon unabhängig.
-    expect(visible("section-up")).toBe(true);
+    expect(tools("section")).toContain("up");
     answer(true, ["move", "duplicate", "remove"], ["move"], []);
-    expect(bar()).toEqual(["item-up", "item-down", "item-duplicate", "item-remove", "item-add"]);
+    over(item("Ada"));
+    expect(bar()).toEqual(["move", "down", "duplicate", "remove", "add"]);
     over(item("Bob"));
-    expect(bar()).toEqual(["item-up", "item-down", "item-add"]);
+    expect(bar()).toEqual(["move", "up", "down", "add"]);
     over(item("Cyd"));
-    expect(bar()).toEqual(["item-add"]);
+    expect(bar()).toEqual(["add"]);
   });
 
-  it("nichts erlaubt → keine Leiste, nicht im Tastatur-Einstieg, keine erneute Anfrage", () => {
+  it("nichts erlaubt → keine Werkzeuge, keine erneute Anfrage", () => {
     begin(
       <div>
         <Page />
@@ -445,41 +472,20 @@ describe("Struktur: nur anbieten, was das Studio erlaubt (`checked`)", () => {
     expect(sent("ek:git-list-op")).toEqual([]);
   });
 
-  it("gleich aussehende Einträge: statt der Werkzeuge steht dort, was hilft – sonst kein Hinweis", () => {
-    const twinPage = () => <Page team={["Ada", "Bob", "Bob"]} />;
-    const hint = () => {
-      const el = Array.from(document.querySelectorAll<HTMLElement>("[data-ek-git-ui] b")).find((node) => /^Change this item's text/.test(node.textContent ?? ""))!;
-      return !el.hidden && el.parentElement!.style.display !== "none";
+  it("gleich aussehende Einträge: der Grund nennt, was hilft – sonst nicht", () => {
+    const reason = (items: ("move" | "remove")[][], team?: string[]) => {
+      const view = begin(<Page {...(team ? { team } : {})} />);
+      answer(false, ...items);
+      over(document.querySelectorAll("li h3")[2]!);
+      const { locked, tools: offered } = target("item")!;
+      view.unmount();
+      return [locked, offered];
     };
-    const second = () => document.querySelectorAll("li h3")[2]!;
-    const view = begin(twinPage());
-    over(second());
-    expect(hint()).toBe(false);
-    answer(false, ["move", "remove"], [], []);
-    expect(hint()).toBe(true);
-    expect(bar()).toEqual([]);
-    over(item("Ada"));
-    expect(hint()).toBe(false);
-    expect(bar()).toEqual(["item-up", "item-down", "item-remove"]);
-    view.unmount();
-
-    // Mit „Add item" stehen beide nebeneinander; die Leiste mit Hinweis bekommt keinen Tastaturfokus.
-    const withAdd = begin(twinPage());
-    answer(true, ["move"], [], []);
-    over(second());
-    expect([hint(), bar()]).toEqual([true, ["item-add"]]);
-    withAdd.unmount();
-
-    // Ganz gesperrte Liste oder anderer Grund (kein Zwilling): der Hinweis würde nicht helfen.
-    const locked = begin(twinPage());
-    answer(false, [], [], []);
-    over(second());
-    expect(hint()).toBe(false);
-    locked.unmount();
-    begin();
-    answer(false, ["move"], [], ["move"]);
-    over(item("Bob"));
-    expect([hint(), bar()]).toEqual([false, []]);
+    const twins = ["Ada", "Bob", "Bob"];
+    expect(reason([["move", "remove"], [], []], twins)).toEqual(["twin", []]);
+    // Ganz gesperrte Liste oder anderer Grund (kein Zwilling): ein anderer Text würde nicht helfen.
+    expect(reason([[], [], []], twins)).toEqual(["managed_by_developer", []]);
+    expect(reason([["move"], ["move"], []])).toEqual(["managed_by_developer", []]);
   });
 
   it("Kopie und neuer Eintrag erben die Auskunft; Antworten zu fremden Anfragen zählen nicht", () => {
@@ -488,10 +494,10 @@ describe("Struktur: nur anbieten, was das Studio erlaubt (`checked`)", () => {
     over(item("Ada"));
     expect(bar()).toEqual([]);
     answer(false, ["duplicate"], ["duplicate"], ["duplicate"]);
-    fireEvent.click(button("item-duplicate"));
+    run("duplicate");
     expect(names()).toEqual(["Ada", "Ada", "Bob", "Cyd"]);
     over(document.querySelectorAll("li h3")[1]!);
-    expect(bar()).toEqual(["item-duplicate"]);
+    expect(bar()).toEqual(["duplicate"]);
   });
 
   it("nachgeladene Liste: Anfrage beim Überfahren", () => {
@@ -501,8 +507,7 @@ describe("Struktur: nur anbieten, was das Studio erlaubt (`checked`)", () => {
     over(item("Eve"));
     expect(sent("ek:git-lists")).toHaveLength(1);
     answer(true, ["move", "remove"]);
-    expect(bar()).toEqual(["item-up", "item-down", "item-remove", "item-add"]);
-    expect(button("item-remove").disabled).toBe(true);
+    expect(bar()).toEqual(["add"]);
   });
 
   it("dieselbe Liste an zweiter Stelle bleibt gesperrt, solange dort eine Änderung offen ist", () => {
@@ -523,14 +528,16 @@ describe("Struktur: nur anbieten, was das Studio erlaubt (`checked`)", () => {
     render(<Twice />);
     fromStudio(createMessage("ek:git-hello", {}));
     fromStudio(createMessage("ek:git-structure", { enabled: true }));
+    canvas();
     over(document.querySelector("#one h3")!);
-    fireEvent.click(button("item-down"));
+    run("down");
     fromStudio(createMessage("ek:git-structure", { enabled: false }));
     fromStudio(createMessage("ek:git-structure", { enabled: true }));
+    canvas();
     over(document.querySelector("#two h3")!);
-    expect(visible("item-up")).toBe(false);
+    expect(target("item")).toMatchObject({ tools: [], locked: "save_first" });
     fromStudio(createMessage("ek:git-revert", { editId: sent("ek:git-list-op")[0].editId }));
     over(document.querySelector("#two h3")!);
-    expect(visible("item-up")).toBe(true);
+    expect(tools()).toContain("down");
   });
 });

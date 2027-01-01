@@ -500,8 +500,8 @@ Editors can also change the structure of a page, but only where the source
 proves what the change means. Everything else is refused with a reason; the
 Studio never guesses.
 
-The tools are **off by default**. They appear on hover once the Studio sends
-`ek:git-structure { enabled: true }`, which it does for owners and admins, and
+The tools are **off by default**. The bridge offers them once the Studio sends
+`ek:git-structure { enabled: true }` and draws its own tools (see "Canvas" below), which it does for owners and admins, and
 for invited editors only if "Change lists and sections" is switched on for the
 site.
 
@@ -622,13 +622,16 @@ export function Home() {
 
 ## Canvas: the Studio draws the tools
 
-By default the bridge shows its own small tools inside the page (edit pill,
-formatting toolbar, list and section bars). A Studio can take over instead: the
-page then only draws **outlines**, and the Studio draws every tool outside the
-iframe from what the bridge reports.
+By default the bridge shows its own small tools for texts and images inside the
+page (edit pill, formatting toolbar). A Studio can take over instead: the page then
+only draws **outlines**, and the Studio draws every tool outside the iframe from
+what the bridge reports. Lists and sections can only be changed this way; the bridge
+has no bars of its own for them.
 
 - **Negotiation.** A bridge that can do this answers with
-  `ek:git-ready { features: ["canvas"] }`. It changes nothing until the Studio
+  `ek:git-ready { features: ["canvas", …] }`. Further entries name abilities that can
+  be missing in a newer or older bridge: `move`, `use`, `keys`, `marked`, `restore`. It
+  changes nothing until the Studio
   sends `ek:git-canvas { enabled: true }`; `enabled: false` restores the in-page
   tools. Each `ek:git-canvas` message is complete: omitted fields fall back to
   their default.
@@ -638,6 +641,25 @@ iframe from what the bridge reports.
   (or the action `open`) follows a link. Controls without editable text – menus,
   accordions, forms, cookie banners – keep working. A click on free space selects
   the surrounding list item or section.
+- **The caret.** A click puts it where the click was. The action `edit` puts it at the
+  last tap on that text, <kbd>Enter</kbd> at the end; nothing is ever preselected, so the
+  first letter can't replace the text. <kbd>Home</kbd>, <kbd>End</kbd> and
+  <kbd>Cmd</kbd>+arrows move the caret and never scroll the page. `dirty` in
+  `ek:git-selection` is `true` only while the text really differs.
+- **Using the page.** <kbd>Alt</kbd>-click hands that one click to the page (cookie
+  banner, accordion, tab, menu) after keeping what was typed. With `use: true` in
+  `ek:git-canvas` all clicks and keys belong to the page until it is switched off;
+  `using: true` confirms it. A link that leaves the site is never followed inside the
+  editor (`message: "leaves_site"`).
+- **Moving.** Items and sections carry `index`, `count` and `direction`, and
+  `ek:git-geometry` carries `list` with the area and every slot. `ek:git-move { id,
+  toIndex }` moves over any distance as one operation with one undo; `preview: true`
+  only draws the insertion line, which scrolls with the page, and `toIndex: null`
+  removes it. Offered when the element's `tools` contain `move`.
+- **Showing unsaved texts again.** After a reload `ek:git-restore` shows plain texts
+  again, each only where exactly one element at its `loc` still has the old text. The
+  `editId` stays valid and no new edit is reported; `ek:git-restored` names the
+  elements. Repeating it is harmless, e.g. whenever `ek:git-outline` arrives.
 - **Keeping text.** <kbd>Esc</kbd> and leaving the text keep what was typed; an
   emptied text gets its previous wording back (`message: "empty_text"`). Only the
   action `cancel` discards. <kbd>Esc</kbd> goes one step back at a time: editing,
@@ -665,18 +687,32 @@ iframe from what the bridge reports.
   marks a decorative image. An image without the attribute reports `oldValue: ""`; the
   Studio then adds `alt` to the element. Following a link uses the page's own router, so a changed
   target takes effect there only after the preview was rebuilt.
-- **Keyboard**, while the page has the focus and something is selected:
+- **Keyboard**, while the page has the focus. Without a selection
+  <kbd>↑</kbd>/<kbd>↓</kbd> selects the first visible part that can be edited, and
+  <kbd>Enter</kbd> on a link only selects it. With a selection, every key acts on the
+  selection, whatever link the focus is on. The selected element gets the focus, so a
+  screen reader reads it; the Studio announces kind, position and lock reason in its
+  own live region. After a choice made with the keyboard in the Studio, focus the frame
+  and send `ek:git-select { id, focus: true }`. With a selection:
   <kbd>↑</kbd>/<kbd>↓</kbd> previous/next text or image, <kbd>Enter</kbd> edit or go
   into, <kbd>Shift</kbd>+<kbd>Enter</kbd> parent, <kbd>Alt</kbd>+arrows move,
   <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>+<kbd>D</kbd> duplicate, <kbd>Delete</kbd> remove a
-  list item. Keys that belong to the Studio arrive as `ek:git-shortcut`. The page
+  list item. Keys that belong to the Studio arrive as `ek:git-shortcut`; `keys` in
+  `ek:git-canvas` adds combinations such as `mod+shift+k`, reported as
+  `shortcut: "key"` with `key`. While typing only combinations with `mod` count. The page
   can forge those: never save or publish on one.
 - **Placing tools.** With `moving: false`, `ek:git-geometry` carries `lines` (the
   text lines of the selection) and `nearby` (visible text lines, controls and
-  images around it), so that tools can avoid covering them.
+  images around it), so that tools can avoid covering them. During an edit `caret`
+  follows; a message without `lines`, `nearby` and `list` leaves the last ones valid.
+  `marked` in `ek:git-canvas` names elements whose position is reported all the time,
+  for comment pins for example.
 - **Outlines** are a CSS `outline` on the element, so they never lag behind while
   scrolling. Color, width, offset and line style per state come from the Studio;
-  nothing else is accepted, and never CSS text.
+  nothing else is accepted, and never CSS text. States: `hover`, `selected`, `editing`,
+  `locked` (hovered), `selectedLocked`, `reveal`, `revealLocked`, `marked`, `moving` and
+  the insertion line `drop`. The focus ring of the site is suppressed on the selected
+  element while it has the focus, so that there is one line, not two.
 - **Focus.** A Studio button must call `preventDefault()` on `mousedown`, or the
   edit loses focus and is committed. A Studio *field* (link address) needs the
   focus: send the action `hold` first and focus the field once
@@ -705,7 +741,7 @@ tool as absent and an unknown lock as a general "can't be edited here".
 
 `message` reports why the last command did nothing: `gone`, `not_available`,
 `composing`, `empty_text`, `unreadable`, `link_unsafe`, `link_needs_selection`,
-`last_item`, `page_changed`, `managed_by_developer`, `unsaved_item`.
+`last_item`, `page_changed`, `managed_by_developer`, `unsaved_item`, `leaves_site`.
 
 ## Message protocol
 
@@ -730,22 +766,25 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-scroll` | site → Studio | `x`, `y` | `window.scrollX` / `window.scrollY` in CSS pixels. |
 | `ek:git-set-scroll` | Studio → site | `x`, `y` | Scroll there: clamped to the document size, no animation, repeated on the next two animation frames. |
 | `ek:git-key` | site → Studio | `key` | <kbd>Esc</kbd> was pressed inside the page while no edit was in progress. |
-| `ek:git-structure` | Studio → site | `enabled`, `checked?` | Switch the list and section tools on or off. Off until this arrives. `checked: true`: the Studio answers `ek:git-lists`, and list tools stay hidden until it does. |
+| `ek:git-structure` | Studio → site | `enabled`, `checked?` | Switch the list and section tools on or off. Off until this arrives; no effect until the canvas is on. `checked: true`: the Studio answers `ek:git-lists`, and list tools stay hidden until it does. |
 | `ek:git-lists` | site → Studio | `lists: [{ id, listLoc, listSrc?, items }]` | The lists on the page, asking what may be changed. Sent after `checked: true`, after a navigation and when new lists appear. `items` = fingerprints of all items; at most 30 lists and 200 items per message. |
-| `ek:git-list-tools` | Studio → site | `lists: [{ id, add, items }]` | The answer: `add` per list, and per item the allowed `move` / `duplicate` / `remove`. Only these are shown; an item without tools that looks the same as another one in an otherwise changeable list shows a hint to change its text first. Carries no reasons, paths or source; saving is checked again. |
+| `ek:git-list-tools` | Studio → site | `lists: [{ id, add, items }]` | The answer: `add` per list, and per item the allowed `move` / `duplicate` / `remove`. Only these are offered; an item without tools that looks the same as another one in an otherwise changeable list is `locked: "twin"`. Carries no reasons, paths or source; saving is checked again. |
 | `ek:git-list-op` | site → Studio | `editId`, `listLoc`, `listSrc?`, `route`, `op`, `index`, `toIndex?`, `itemFingerprint`, `count`, `label?` | A list item was moved, duplicated, removed or added. |
 | `ek:git-section-op` | site → Studio | `editId`, `sectionLoc`, `route`, `op`, `index?`, `toIndex?`, `count`, `sectionsKey?`, `files?`, `label?` | A section was moved, hidden or shown. |
-| `ek:git-canvas` | Studio → site | `enabled`, `editOn?`, `reveal?`, `outline?` | Switch the canvas on or off and configure it. `reveal: true` outlines everything that can be edited. |
-| `ek:git-select` | Studio → site | `id` or `null`, `scroll?` | Select an element, or clear the selection. |
+| `ek:git-canvas` | Studio → site | `enabled`, `editOn?`, `reveal?`, `use?`, `keys?`, `marked?`, `outline?` | Switch the canvas on or off and configure it. `reveal: true` outlines everything that can be edited, and what is locked with its own look. |
+| `ek:git-select` | Studio → site | `id` or `null`, `scroll?`, `focus?` | Select an element, or clear the selection. `focus: true` also moves the keyboard focus to it. |
+| `ek:git-move` | Studio → site | `id`, `toIndex` or `null`, `preview?` | Move an item or section to this place, or only show where it would land. |
+| `ek:git-restore` | Studio → site | `edits: [{ editId, loc, oldText, newText }]` | Show unsaved plain texts again after a reload. |
+| `ek:git-restored` | site → Studio | `edits: [{ editId, target }]` | Which of them the page shows now. |
 | `ek:git-action` | Studio → site | `id`, `action` | `edit`, `done`, `cancel`, `hold`, `resume`, `replace`, `open`, `up`, `down`, `duplicate`, `remove`, `add`, `hide`, `show`. Anything not in the element's `tools` is ignored. |
 | `ek:git-format` | Studio → site | `command`, `value?` | `bold`, `italic`, `link`, `list`, `clear` in the running formatted edit. |
 | `ek:git-set-text` | Studio → site | `id`, `text` | Replace a plain text. Outside an edit the bridge answers with `ek:git-text-edit` (undo: `ek:git-revert`); inside one it is part of the browser's undo history. |
 | `ek:git-set-property` | Studio → site | `id`, `prop`, `value` | Replace the target of the link around the element, or the alt text of the image. |
 | `ek:git-preview-text` | Studio → site | `id`, `text` or `null` | Show a text without changing it; `null` shows the real one again. |
 | `ek:git-get-outline` | Studio → site | — | Ask for `ek:git-outline`. |
-| `ek:git-selection` | site → Studio | `hover`, `selected`, `editing`, `held`, `previewing?`, `format?`, `message?` | What is under the pointer and what is selected. Replaces the previous one. Elements carry `id` (valid for this bridge `instance`, never reused), `kind`, `tag`, `label`, `rect`, `ancestors`, `tools`, `locked`, `loc?`, for items `direction?`, and for texts and images `text?` (selection only), `link?`, `image?`. |
-| `ek:git-geometry` | site → Studio | `moving`, `viewport`, `hover`, `selected`, `lines?`, `nearby?` | Where they are, in CSS pixels of the page's viewport. `moving: true` once when scrolling or resizing starts, `moving: false` with the final rectangles 120 ms after it stopped. |
-| `ek:git-shortcut` | site → Studio | `shortcut` | `save`, `undo`, `redo`, `menu`, `reveal`, `link`, `tools` (<kbd>Tab</kbd>). For `link` and `tools` a running edit is already held. |
+| `ek:git-selection` | site → Studio | `hover`, `selected`, `editing`, `dirty?`, `held`, `previewing?`, `using?`, `format?`, `message?` | What is under the pointer and what is selected. Replaces the previous one. Elements carry `id` (valid for this bridge `instance`, never reused), `kind`, `tag`, `label`, `rect`, `ancestors`, `tools`, `locked`, `loc?`, for items and sections `index?`, `count?`, `direction?`, `colors?` (selection only: text and background as rendered), and for texts and images `text?` (selection only), `link?`, `image?`. |
+| `ek:git-geometry` | site → Studio | `moving`, `viewport`, `hover`, `selected`, `lines?`, `nearby?`, `list?`, `caret?`, `marked?` | Where they are, in CSS pixels of the page's viewport. `moving: true` once when scrolling or resizing starts, `moving: false` with the final rectangles 120 ms after it stopped. |
+| `ek:git-shortcut` | site → Studio | `shortcut`, `key?` | `save`, `undo`, `redo`, `menu`, `reveal`, `link`, `tools` (<kbd>Tab</kbd>), `key` (one of `keys`). For `link` and `tools` a running edit is already held. |
 | `ek:git-outline` | site → Studio | `pathname`, `sections`, `headings`, `elements`, `truncated` | The page's structure: after the canvas was switched on, after navigations and structure changes, and on request. |
 
 Field notes:

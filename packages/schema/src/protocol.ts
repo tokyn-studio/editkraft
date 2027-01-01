@@ -146,7 +146,10 @@ export const ekGitReadyMessage = z.object({
   type: z.literal("ek:git-ready"),
   pathname: z.string(),
   annotated: z.number().int().nonnegative(),
-  /** Was diese Bridge zusätzlich kann (z. B. `"canvas"`, siehe `ek:git-canvas`). Ältere Bridges senden nichts. */
+  /**
+   * Was diese Bridge zusätzlich kann; ältere senden nichts. `canvas` (`ek:git-canvas`), `move` (`ek:git-move`),
+   * `use` / `keys` / `marked` (Felder von `ek:git-canvas`), `restore` (`ek:git-restore`).
+   */
   features: z.array(z.string().min(1).max(40)).max(20).optional(),
   /** Kennung dieser Bridge. Eine andere = neue Bridge: ids und `ek:git-canvas` der alten gelten nicht mehr. */
   instance: z.string().min(1).max(40).optional(),
@@ -542,9 +545,10 @@ export const EK_GIT_LOCK_CODES = [
 ] as const;
 
 const canvasOutlineStyle = z.object({
-  color: z.string().regex(/^#[0-9a-f]{6}$/i),
-  width: z.number().int().min(1).max(4),
-  offset: z.number().int().min(-8).max(8),
+  /** `#rrggbb` oder `#rrggbbaa`. */
+  color: z.string().regex(/^#([0-9a-f]{6}|[0-9a-f]{8})$/i),
+  width: z.number().int().min(0).max(12),
+  offset: z.number().int().min(-24).max(24),
   style: z.enum(["solid", "dashed", "dotted"]),
 });
 export type EkGitCanvasOutlineStyle = z.infer<typeof canvasOutlineStyle>;
@@ -555,8 +559,16 @@ export type EkGitCanvasOutlineStyle = z.infer<typeof canvasOutlineStyle>;
  *  - `editOn`: Vorgabe – ein Mausklick setzt sofort den Cursor, bei Berührung wählt
  *    der erste Tipp aus und der zweite bearbeitet; `"click"` / `"second"` legen eines
  *    davon für beide fest.
- *  - `reveal`: alles Editierbare der Seite umranden.
- *  - `outline`: Aussehen je Zustand. Nur Farbe und Zahlen, nie CSS.
+ *  - `reveal`: alles Editierbare der Seite umranden, Gesperrtes mit `outline.revealLocked`.
+ *  - `use`: die Seite BENUTZEN statt bearbeiten (Cookie-Banner, Akkordeon, Tabs, Menü):
+ *    Klicks und Tasten gehören der Seite, Getipptes wird vorher übernommen. Nur
+ *    Links aus der Site heraus bleiben gesperrt (`message: "leaves_site"`).
+ *  - `keys`: weitere Tasten, die das Studio haben will (`mod+shift+u`; `mod` = Cmd/Strg,
+ *    Reihenfolge mod, alt, shift). Gemeldet als `ek:git-shortcut { shortcut: "key", key }`.
+ *  - `marked`: ids, deren Lage das Studio laufend braucht (Kommentare, offene Änderungen);
+ *    gezeichnet mit `outline.marked`, gemeldet als `marked` in `ek:git-geometry`.
+ *  - `outline`: Aussehen je Zustand. Nur Farbe und Zahlen, nie CSS. `drop` = Einfügelinie
+ *    beim Ziehen, `moving` = das gezogene Element.
  */
 export const ekGitCanvasMessage = z.object({
   ...base,
@@ -564,6 +576,9 @@ export const ekGitCanvasMessage = z.object({
   enabled: z.boolean(),
   editOn: z.enum(["click", "second"]).optional(),
   reveal: z.boolean().optional(),
+  use: z.boolean().optional(),
+  keys: z.array(z.string().regex(/^(mod\+)?(alt\+)?(shift\+)?[^\s+A-Z]{1,20}$/)).max(40).optional(),
+  marked: z.array(canvasId).max(100).optional(),
   outline: z
     .object({
       hover: canvasOutlineStyle.optional(),
@@ -571,17 +586,28 @@ export const ekGitCanvasMessage = z.object({
       editing: canvasOutlineStyle.optional(),
       locked: canvasOutlineStyle.optional(),
       reveal: canvasOutlineStyle.optional(),
+      /** Gesperrtes in der Übersicht (`reveal`) bzw. ausgewählt. */
+      revealLocked: canvasOutlineStyle.optional(),
+      selectedLocked: canvasOutlineStyle.optional(),
+      marked: canvasOutlineStyle.optional(),
+      moving: canvasOutlineStyle.optional(),
+      drop: canvasOutlineStyle.optional(),
     })
     .optional(),
 });
 export type EkGitCanvasMessage = z.infer<typeof ekGitCanvasMessage>;
 
-/** Studio → Site: Element auswählen (`null` = Auswahl aufheben), auf Wunsch hinscrollen. */
+/**
+ * Studio → Site: Element auswählen (`null` = Auswahl aufheben), auf Wunsch hinscrollen.
+ * `focus`: auch den Tastaturfokus dorthin geben – nach einer Wahl mit der TASTATUR
+ * (Gliederung), nie bei einer mit der Maus.
+ */
 export const ekGitSelectMessage = z.object({
   ...base,
   type: z.literal("ek:git-select"),
   id: canvasId.nullable(),
   scroll: z.boolean().optional(),
+  focus: z.boolean().optional(),
 });
 export type EkGitSelectMessage = z.infer<typeof ekGitSelectMessage>;
 
@@ -605,6 +631,43 @@ export const ekGitActionMessage = z.object({
   ]),
 });
 export type EkGitActionMessage = z.infer<typeof ekGitActionMessage>;
+
+/**
+ * Studio → Site: Listeneintrag bzw. Sektion an eine Stelle verschieben (nullbasiert, nach
+ * dem Verschieben) – EINE Operation, ein Undo. Geht, wenn `tools` `move` nennt.
+ * `preview: true` verschiebt nichts: die Seite zeichnet nur, wo das Element landen
+ * würde (beim Ziehen); `toIndex: null` oder jeder andere Befehl nimmt die Linie weg.
+ */
+export const ekGitMoveMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-move"),
+  id: canvasId,
+  toIndex: z.number().int().nonnegative().max(10_000).nullable(),
+  preview: z.boolean().optional(),
+});
+export type EkGitMoveMessage = z.infer<typeof ekGitMoveMessage>;
+
+/**
+ * Studio → Site: nicht gespeicherte TEXTE nach einem Neuladen wieder zeigen. Nur, wo an
+ * `loc` genau ein Element noch `oldText` zeigt; die `editId` gilt weiter (Undo per
+ * `ek:git-revert`), es folgt keine neue Edit-Meldung. Antwort: `ek:git-restored`.
+ */
+export const ekGitRestoreMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-restore"),
+  edits: z
+    .array(z.object({ editId: z.string().min(1).max(200), loc: z.string().min(1).max(500), oldText: z.string().max(10_000), newText: z.string().max(10_000) }))
+    .max(200),
+});
+export type EkGitRestoreMessage = z.infer<typeof ekGitRestoreMessage>;
+
+/** Site → Studio: diese Edits stehen wieder in der Seite; die übrigen zeigt sie nicht (gespeichert werden sie trotzdem). */
+export const ekGitRestoredMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-restored"),
+  edits: z.array(z.object({ editId: z.string().min(1).max(200), target: canvasId })).max(200),
+});
+export type EkGitRestoredMessage = z.infer<typeof ekGitRestoredMessage>;
 
 /** Studio → Site: Formatierung in der laufenden Sitzung (nur formatierter Text). `value` = Linkziel, leer entfernt den Link. */
 export const ekGitFormatMessage = z.object({
@@ -717,8 +780,13 @@ const canvasNode = z.object({
   locked: canvasCode.nullable(),
   /** Quelltext-Position (`data-ek-loc`). Nur Agenturen zeigen. */
   loc: z.string().max(500).optional(),
-  /** Nur `item`: liegen die Einträge neben- oder untereinander? */
+  /** `item` und `section`: liegen die Geschwister neben- oder untereinander? */
   direction: z.enum(["row", "column"]).optional(),
+  /** `item` und `section`: nullbasierte Stelle unter den Geschwistern und deren Anzahl, samt offener Änderungen. */
+  index: z.number().int().nonnegative().max(10_000).optional(),
+  count: z.number().int().positive().max(10_000).optional(),
+  /** Nur `selected`: gerenderte Farben (CSS-Werte), damit sich ein Werkzeug vom Untergrund abhebt. */
+  colors: z.object({ text: z.string().max(100), background: z.string().max(100) }).optional(),
   /** Aktueller Text (Whitespace normalisiert); fehlt, wenn er länger als 10 000 Zeichen ist. */
   text: z.string().max(10_000).optional(),
   /** Ziel des Links, der das Element umschließt oder selbst einer ist. */
@@ -735,6 +803,8 @@ export const ekGitSelectionMessage = z.object({
   selected: canvasNode.nullable(),
   /** `selected` wird gerade bearbeitet. */
   editing: z.boolean(),
+  /** Nur bei `editing`: der Text unterscheidet sich vom Stand vor der Sitzung. Ein bloßer Klick ist noch keine Änderung. */
+  dirty: z.boolean().optional(),
   held: z.boolean(),
   /** Nur bei laufender Sitzung in formatiertem Text. `link` = Ziel an der Cursorposition. */
   format: z
@@ -742,6 +812,8 @@ export const ekGitSelectionMessage = z.object({
     .optional(),
   /** In der Seite steht gerade die Vorschau aus `ek:git-preview-text`; `text` bleibt der echte. */
   previewing: z.boolean().optional(),
+  /** Die Seite wird gerade benutzt, nicht bearbeitet (`use`). */
+  using: z.boolean().optional(),
   /** Einmaliger Hinweis zum letzten Befehl (`link_unsafe`, `link_needs_selection`, `composing`, `unreadable`, …). */
   message: canvasCode.optional(),
 });
@@ -755,6 +827,11 @@ export type EkGitSelectionMessage = z.infer<typeof ekGitSelectionMessage>;
  * Nur dann auch `lines` (Textzeilen der Auswahl bzw. das Bild) und `nearby`
  * (Textzeilen, Bedienelemente und Bilder im sichtbaren Bereich): Werkzeuge sollen
  * sie nicht verdecken. ZEILEN statt Blöcke – eine kurze Zeile lässt Platz neben sich.
+ * Ebenso `list` bei Eintrag und Sektion: Fläche aller Geschwister und deren Rechtecke
+ * in Reihenfolge – daraus errechnet das Studio beim Ziehen die Zielstelle.
+ *
+ * `caret`: Cursor der laufenden Sitzung; eine Meldung ohne `lines`/`nearby`/`list` lässt
+ * deren letzten Stand gelten. `marked`: Lage der Elemente aus `ek:git-canvas.marked`.
  */
 export const ekGitGeometryMessage = z.object({
   ...base,
@@ -765,6 +842,9 @@ export const ekGitGeometryMessage = z.object({
   selected: canvasRect.nullable(),
   lines: z.array(canvasRect).max(100).optional(),
   nearby: z.array(z.object({ kind: canvasCode, rect: canvasRect })).max(300).optional(),
+  list: z.object({ area: canvasRect, slots: z.array(canvasRect).max(200) }).optional(),
+  caret: canvasRect.optional(),
+  marked: z.array(z.object({ id: canvasId, rect: canvasRect })).max(100).optional(),
 });
 export type EkGitGeometryMessage = z.infer<typeof ekGitGeometryMessage>;
 
@@ -808,6 +888,8 @@ export const ekGitShortcutMessage = z.object({
   ...base,
   type: z.literal("ek:git-shortcut"),
   shortcut: canvasCode,
+  /** Nur bei `shortcut: "key"`: die Kombination aus `ek:git-canvas.keys`. */
+  key: z.string().max(40).optional(),
 });
 export type EkGitShortcutMessage = z.infer<typeof ekGitShortcutMessage>;
 
@@ -842,6 +924,9 @@ export const ekMessage = z.discriminatedUnion("type", [
   ekGitCanvasMessage,
   ekGitSelectMessage,
   ekGitActionMessage,
+  ekGitMoveMessage,
+  ekGitRestoreMessage,
+  ekGitRestoredMessage,
   ekGitFormatMessage,
   ekGitSetTextMessage,
   ekGitSetPropertyMessage,

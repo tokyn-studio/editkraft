@@ -93,13 +93,10 @@ describe.each([
     // Vom Schema nur der Zod-freie Validator.
     expect(result.dynamicInputs.filter(isSchema).every((input) => /rich-html/.test(input))).toBe(true);
     // Vorher lagen ~28 KB gzip (inkl. Zod) im statischen Bundle; der Kern allein bleibt deutlich darunter.
-    // 18 → 18,5 KB: Auskunft des Studios, welche Listen-Werkzeuge erlaubt sind.
-    // 18,5 → 19 KB: Hinweis bei gleich aussehenden Einträgen. Lädt nur im Studio-iframe, nie bei Besuchern;
-    // dort gilt weiter ENTRY_BUDGET_GZIP.
-    // 19 → 27 KB: Auswahl-Modell (`ek:git-canvas`) samt Textzeilen, Vorschau und Tastatur. Die Oberfläche in der Seite (Pill, Leisten) muss für ältere
-    // Studios daneben bestehen bleiben; entfällt sie einmal, sinkt das Budget wieder.
-    // 27 → 27,25 KB: die Auswahl nennt die Stelle von Linkziel und Alt-Text (Nachfrage des Studios vor der Eingabe).
-    expect(result.dynamicGzip).toBeLessThan(27.25 * 1024);
+    // Lädt nur im Studio-iframe, nie bei Besuchern; dort gilt ENTRY_BUDGET_GZIP. Listen- und Sektions-Leisten in der
+    // Seite gibt es nicht mehr (das Studio zeichnet sie). Pill und Textleiste für ein Studio ohne Auswahl-Modell
+    // stehen noch darin – das nächste, was entfallen kann.
+    expect(result.dynamicGzip).toBeLessThan(27 * 1024);
   });
 });
 

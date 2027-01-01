@@ -12,5 +12,11 @@ Git mode: a selection model for editors that draw their own tools ("canvas").
 - **Link targets and alt texts** can be changed like texts. Links without text of their own (cards, logos) get the new build-time attribute `data-ek-href`.
 - **Behaviour with the canvas on.** A click on a text – linked or not – sets the caret, Cmd/Ctrl-click follows the link; Esc keeps what was typed; an emptied text gets its wording back; a suggestion can be shown without becoming a change.
 - **Typed text is never dropped:** reloading or leaving the page, a route change, a removed element and unmounting the bridge now commit a running edit instead of discarding it, with the pathname it was typed on. A remounted bridge announces itself to the Studio.
-- The always-loaded bridge entry grows by a few bytes; the lazily loaded editor core grows to about 27 KB gzipped.
+- **Lists and sections** report position, number of entries, direction and the rectangles of all slots. `ek:git-move` moves an entry to any place as one operation; with `preview` the page only draws the insertion line.
+- **Using the page while editing.** Alt-click hands one click to the page; `use: true` hands over all of them. Links that leave the site are not followed inside the editor.
+- **Caret.** Opening a text for editing no longer selects all of it: the caret is at the tapped place or at the end. Home, End and Cmd+arrows move the caret instead of scrolling the page. Buttons can be edited in Safari.
+- **Keyboard and screen readers.** Arrow keys start at the first visible editable part, keys always act on the selected element, and it receives the focus.
+- `dirty`, caret position, rendered colors, `marked` elements, own key combinations (`keys`), separate looks for locked parts, and `ek:git-restore` to show unsaved texts again after a reload.
+- **Removed:** the bars for lists and sections inside the page. They are available only through the selection model, so the Studio that supports it has to be live before a site updates to this version.
+- The always-loaded bridge entry stays below 2 KB gzipped (about 1 KB); the lazily loaded editor core is about 27 KB.
 - Docs: "Canvas: the Studio draws the tools" in `docs/GIT-MODE.md`.

@@ -119,7 +119,7 @@ describe("EditkraftSourceBridge", () => {
     expect(post).not.toHaveBeenCalled();
     fromStudio(createMessage("ek:git-hello", {}));
     expect(post).toHaveBeenCalledWith(
-      createMessage("ek:git-ready", { pathname: window.location.pathname, annotated: 5, features: ["canvas"], instance: expect.any(String) }),
+      createMessage("ek:git-ready", { pathname: window.location.pathname, annotated: 5, features: expect.arrayContaining(["canvas"]), instance: expect.any(String) }),
       STUDIO,
     );
   });

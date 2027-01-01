@@ -102,7 +102,7 @@ describe("Canvas: Aushandlung", () => {
   it("meldet die Fähigkeit im ready; ohne ek:git-canvas bleibt alles beim Alten", () => {
     render(<Page />);
     fromStudio(createMessage("ek:git-hello", {}));
-    expect(sent("ek:git-ready")[0].features).toEqual(["canvas"]);
+    expect(sent("ek:git-ready")[0].features).toContain("canvas");
     fireEvent.mouseOver(q("#cta"));
     expect(q("button[data-ek-git-ui]").style.display).toBe("block");
     fireEvent.click(q("h1"));
@@ -243,9 +243,9 @@ describe("Canvas: Auswahl", () => {
   it("freie Fläche wählt den Listeneintrag bzw. die Sektion; außerhalb hebt auf", () => {
     start();
     fireEvent.click(q("#Bob"));
-    expect(selected()).toMatchObject({ kind: "item", label: "Bob", locked: null, tools: ["up", "duplicate", "remove", "add"] });
+    expect(selected()).toMatchObject({ kind: "item", label: "Bob", locked: null, tools: ["move", "up", "duplicate", "remove", "add"] });
     fireEvent.click(q("#hero"));
-    expect(selected()).toMatchObject({ kind: "section", label: "Welcome home", tools: ["down", "hide"] });
+    expect(selected()).toMatchObject({ kind: "section", label: "Welcome home", tools: ["move", "down", "hide"] });
     fireEvent.click(document.body);
     expect(selection().selected).toBeNull();
   });
@@ -379,12 +379,12 @@ describe("Canvas: formatierter Text", () => {
 });
 
 describe("Canvas: Listen und Sektionen", () => {
-  it("Aktionen melden dieselben Operationen wie die Leisten in der Seite", () => {
+  it("Aktionen melden ihre Operation", () => {
     start();
     fireEvent.click(q("#Bob"));
     action("up");
     expect(sent("ek:git-list-op")[0]).toMatchObject({ op: "move", index: 1, toIndex: 0 });
-    expect(selected()).toMatchObject({ label: "Bob", tools: ["down", "duplicate", "remove", "add"] });
+    expect(selected()).toMatchObject({ label: "Bob", tools: ["move", "down", "duplicate", "remove", "add"] });
     action("duplicate");
     expect(sent("ek:git-list-op")[1]).toMatchObject({ op: "duplicate", index: 0 });
     fireEvent.click(q("#hero"));
@@ -424,7 +424,7 @@ describe("Canvas: Listen und Sektionen", () => {
     fromStudio(createMessage("ek:git-list-tools", { lists: [{ id, add: false, items: [[], ["move"]] }] }));
     expect(selected()).toMatchObject({ locked: "managed_by_developer", tools: [] });
     fireEvent.click(q("#Bob"));
-    expect(selected()).toMatchObject({ locked: null, tools: ["up"] });
+    expect(selected()).toMatchObject({ locked: null, tools: ["move", "up"] });
   });
 });
 
@@ -432,8 +432,8 @@ describe("Canvas: Gliederung", () => {
   it("nennt Sektionen, Überschriften und alles Editierbare – auch Gesperrtes mit Grund", () => {
     start();
     expect(outline().sections).toMatchObject([
-      { label: "Welcome home", hidden: false, locked: null, tools: ["down", "hide"] },
-      { label: "Our team", hidden: false, tools: ["up"] },
+      { label: "Welcome home", hidden: false, locked: null, tools: ["move", "down", "hide"] },
+      { label: "Our team", hidden: false, tools: ["move", "up"] },
     ]);
     expect(outline().headings.map(({ level, text }) => [level, text])).toEqual([
       [1, "Welcome home"],
@@ -474,10 +474,15 @@ describe("Canvas: Gliederung", () => {
     expect(outline().sections).toMatchObject([{ label: "Opening hours", locked: "managed_by_developer", tools: [] }]);
   });
 
-  it("reveal markiert alles Editierbare und räumt wieder auf", () => {
-    start({ reveal: true });
-    expect(q("#intro").hasAttribute("data-ek-git-reveal")).toBe(true);
-    expect(q("#mixed").hasAttribute("data-ek-git-reveal")).toBe(false);
+  it("reveal markiert alles Editierbare, Gesperrtes mit eigenem Aussehen, und räumt wieder auf", () => {
+    start({ reveal: true, outline: { revealLocked: { color: "#111111", width: 1, offset: 3, style: "dashed" } } });
+    expect(q("#intro").getAttribute("data-ek-git-reveal")).toBe("");
+    expect(q("#mixed").getAttribute("data-ek-git-reveal")).toBe("locked");
+    fireEvent.click(q("#mixed"));
+    expect(q("#mixed").getAttribute("data-ek-git-canvas")).toBe("selectedLocked");
+    const css = Array.from(document.querySelectorAll("style[data-ek-git-ui]")).map((el) => el.textContent).join("");
+    expect(css).toContain('[data-ek-git-reveal="locked"]{outline:1px dashed #111111!important');
+    expect(css).toContain('[data-ek-git-canvas="selectedLocked"]{outline:2px dashed #6b7280!important');
     fromStudio(createMessage("ek:git-canvas", { enabled: true }));
     expect(q("[data-ek-git-reveal]")).toBeNull();
   });
@@ -893,7 +898,7 @@ describe("Canvas: neue Bridge in derselben Seite", () => {
     rerender(<Page bridge={1} />);
     const ready = sent("ek:git-ready");
     expect(ready).toHaveLength(2);
-    expect(ready[1]).toMatchObject({ features: ["canvas"], pathname: first.pathname });
+    expect(ready[1]).toMatchObject({ features: expect.arrayContaining(["canvas"]), pathname: first.pathname });
     expect(ready[1].instance).not.toBe(first.instance);
     fromStudio(createMessage("ek:git-hello", {}));
     expect(sent("ek:git-ready")).toHaveLength(2);
