@@ -94,7 +94,9 @@ describe.each([
     expect(result.dynamicInputs.filter(isSchema).every((input) => /rich-html/.test(input))).toBe(true);
     // Vorher lagen ~28 KB gzip (inkl. Zod) im statischen Bundle; der Kern allein bleibt deutlich darunter.
     // 18 → 18,5 KB: Auskunft des Studios, welche Listen-Werkzeuge erlaubt sind.
-    expect(result.dynamicGzip).toBeLessThan(18.5 * 1024);
+    // 18,5 → 19 KB: Hinweis bei gleich aussehenden Einträgen. Lädt nur im Studio-iframe, nie bei Besuchern;
+    // dort gilt weiter ENTRY_BUDGET_GZIP.
+    expect(result.dynamicGzip).toBeLessThan(19 * 1024);
   });
 });
 
