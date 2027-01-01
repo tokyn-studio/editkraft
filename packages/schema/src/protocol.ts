@@ -124,13 +124,14 @@ export type EkGlobalUpdateMessage = z.infer<typeof ekGlobalUpdateMessage>;
 //                  ek:git-list-op, ek:git-section-op (Struktur: Listen und Sektionen),
 //                  ek:git-lists (welche Listen lassen sich ändern?),
 //                  ek:git-selection, ek:git-geometry, ek:git-outline,
-//                  ek:git-shortcut (Canvas)
+//                  ek:git-shortcut, ek:git-property-edit (Canvas)
 //   studio → site: ek:git-hello (Handshake), ek:git-image-set, ek:git-revert,
 //                  ek:git-mark-unresolvable, ek:git-get-scroll, ek:git-set-scroll,
 //                  ek:git-structure (Listen-/Sektions-Werkzeuge ein-/ausschalten),
 //                  ek:git-list-tools (Antwort auf ek:git-lists),
 //                  ek:git-canvas, ek:git-select, ek:git-action, ek:git-format,
-//                  ek:git-set-text, ek:git-preview-text, ek:git-get-outline (Canvas)
+//                  ek:git-set-text, ek:git-set-property, ek:git-preview-text,
+//                  ek:git-get-outline (Canvas)
 
 /** Studio → Site: Handshake. Die Site antwortet mit `ek:git-ready`. */
 export const ekGitHelloMessage = z.object({
@@ -509,6 +510,7 @@ export const EK_GIT_CANVAS_FEATURE = "canvas";
  *  - `twin`: ein anderer Eintrag sieht gleich aus – erst den Text ändern
  *  - `checking`: Auskunft des Studios steht aus
  *  - `not_enabled`: Listen-/Sektions-Werkzeuge sind nicht eingeschaltet
+ *  - `not_in_source`: das Element hat das Attribut nicht (Bild ohne `alt`) – es gibt nichts zu ersetzen
  *  - `not_supported`: diese Bridge kann die Eigenschaft noch nicht ändern
  */
 export const EK_GIT_LOCK_CODES = [
@@ -522,6 +524,7 @@ export const EK_GIT_LOCK_CODES = [
   "twin",
   "checking",
   "not_enabled",
+  "not_in_source",
   "not_supported",
 ] as const;
 
@@ -611,6 +614,44 @@ export const ekGitSetTextMessage = z.object({
   text: z.string().max(10_000),
 });
 export type EkGitSetTextMessage = z.infer<typeof ekGitSetTextMessage>;
+
+const property = z.enum(["href", "alt"]);
+
+/**
+ * Studio → Site: Linkziel (`href`) oder Alt-Text (`alt`) ersetzen – des Links um das
+ * Element bzw. des Bilds selbst. Geht nur, wenn `link.locked` bzw. `image.altLocked`
+ * `null` ist; sonst und bei unsicherem Ziel folgt ein Hinweis (`not_available`,
+ * `link_unsafe`) statt einer Änderung. Leerer Alt-Text = dekoratives Bild.
+ */
+export const ekGitSetPropertyMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-set-property"),
+  id: canvasId,
+  prop: property,
+  value: z.string().max(2000),
+});
+export type EkGitSetPropertyMessage = z.infer<typeof ekGitSetPropertyMessage>;
+
+/**
+ * Site → Studio: Linkziel oder Alt-Text wurde geändert (Undo: `ek:git-revert`).
+ * `loc`/`tag` gehören zum Link (`data-ek-loc`, ohne eigenen Text `data-ek-href`)
+ * bzw. Bild, `target` ist das ausgewählte Element. `near`: Text des Links bzw.
+ * Adresse des Bilds im Original – benennt den Eintrag, wenn der Wert aus Daten kommt.
+ */
+export const ekGitPropertyEditMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-property-edit"),
+  editId: z.string().min(1).max(200),
+  target: canvasId,
+  prop: property,
+  loc: z.string().max(500),
+  pathname: z.string(),
+  tag: z.string().max(40),
+  oldValue: z.string().max(2000),
+  newValue: z.string().max(2000),
+  near: z.string().max(300),
+});
+export type EkGitPropertyEditMessage = z.infer<typeof ekGitPropertyEditMessage>;
 
 /**
  * Studio → Site: Text nur ZEIGEN (KI-Vorschlag vergleichen), `null` = wieder der eigene.
@@ -782,6 +823,8 @@ export const ekMessage = z.discriminatedUnion("type", [
   ekGitActionMessage,
   ekGitFormatMessage,
   ekGitSetTextMessage,
+  ekGitSetPropertyMessage,
+  ekGitPropertyEditMessage,
   ekGitGetOutlineMessage,
   ekGitSelectionMessage,
   ekGitGeometryMessage,

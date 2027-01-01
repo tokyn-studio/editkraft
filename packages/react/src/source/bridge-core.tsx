@@ -3,7 +3,7 @@
 import { isSafeRichHref, sanitizeRichHtml } from "@editkraft/schema/rich-html";
 import { GIT_SESSION_KEY } from "./git-hello";
 import { createGitMessage, parseGitStudioMessage, type GitSiteMessage } from "./git-protocol";
-import { createCanvas, type Canvas, type Leaf } from "./bridge-canvas";
+import { createCanvas, type Canvas, type Leaf, type Property } from "./bridge-canvas";
 import { createStructure, PREVIEW_ATTR, STRUCTURE_STYLES, type Structure } from "./bridge-structure";
 import { canHoldBlocks, normalizeRich, richConforms, richStructure, serializeRich } from "./rich";
 
@@ -23,6 +23,8 @@ import { canHoldBlocks, normalizeRich, richConforms, richStructure, serializeRic
  */
 
 const LOC_ATTR = "data-ek-loc";
+// Link ohne eigenen Text (Karte, Logo): nur die Stelle seines Ziels.
+const HREF_ATTR = "data-ek-href";
 // Container mit dangerouslySetInnerHTML (formatierter Text): editierbar, solange der
 // Inhalt nur aus Allowlist-Markup besteht (siehe `rich.ts`), sonst nur Hinweis.
 const RICH_ATTR = "data-ek-rich";
@@ -91,6 +93,8 @@ type EditRecord =
       srcset: string | null;
       sizes: string | null;
     }
+  // Linkziel oder Alt-Text; `value` = Attribut vor diesem Edit.
+  | { kind: Property; el: HTMLElement; value: string }
   // `saved` = Klone des Inhalts vor diesem Edit, `oldHtml` = dessen Markup.
   | { kind: "rich"; el: HTMLElement; saved: Node[]; oldHtml: string };
 
@@ -1652,6 +1656,48 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     );
   };
 
+  // --- Linkziel und Alt-Text ---------------------------------------------------
+
+  const propertyLoc = (el: HTMLElement, prop: Property) =>
+    (prop === "href" ? el.getAttribute(HREF_ATTR) : null) ?? el.getAttribute(LOC_ATTR);
+
+  const propertyKey = (el: HTMLElement, prop: Property) => `${prop}|${propertyLoc(el, prop)}|${el.getAttribute(prop)}`;
+
+  const propertyLock = (el: HTMLElement, prop: Property): string | null =>
+    structure?.isPreview(el)
+      ? "unsaved_item"
+      : !propertyLoc(el, prop)
+        ? "not_annotated"
+        : !el.hasAttribute(prop)
+          ? "not_in_source"
+          : unresolvableKeys.has(propertyKey(el, prop))
+            ? "managed_elsewhere"
+            : null;
+
+  const setProperty = (el: HTMLElement, prop: Property, input: string, target: string): string | null => {
+    const value = prop === "alt" ? collapseText(input) : input.trim();
+    if (prop === "href" && !isSafeRichHref(value)) return "link_unsafe";
+    const old = el.getAttribute(prop)!;
+    if (value === old) return null;
+    const editId = newEditId();
+    edits.set(editId, { kind: prop, el, value: old });
+    el.setAttribute(prop, value);
+    post(
+      createGitMessage("ek:git-property-edit", {
+        editId,
+        target,
+        prop,
+        loc: propertyLoc(el, prop)!.slice(0, 500),
+        pathname: window.location.pathname,
+        tag: el.localName,
+        oldValue: old.slice(0, 2000),
+        newValue: value,
+        near: (el instanceof HTMLImageElement ? sourceSrc(el) : (originals.get(el) ?? renderedText(el))).slice(0, 300),
+      }),
+    );
+    return null;
+  };
+
   const begin = (hit: Hit, point?: { x: number; y: number }) => {
     if (hit.kind === "text") startEdit(hit.el);
     else if (hit.kind === "rich") startRich(hit.el, point);
@@ -1719,6 +1765,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
         finishRich(commit);
       },
       setText,
+      propertyLock,
+      setProperty,
       format: (command, value) => {
         const error = richCommand(command, value);
         return error && (LINK_ERRORS[error] ?? "not_available");
@@ -1905,7 +1953,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       if (editing?.el === record.el) finishEdit(false);
       restore(record.el, record.nodes);
       // Kein Edit dieses Elements mehr offen → es zeigt wieder sein Original.
-      const stillEdited = Array.from(edits.values()).some((other) => other.el === record.el);
+      const stillEdited = Array.from(edits.values()).some((other) => other.el === record.el && other.kind === "text");
       if (!stillEdited) originals.delete(record.el);
     } else if (record.kind === "rich") {
       if (later?.kind === "rich") {
@@ -1915,13 +1963,13 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       }
       if (rich?.el === record.el) finishRich(false);
       restoreRich(record.el, record.saved);
-      const stillEdited = Array.from(edits.values()).some((other) => other.el === record.el);
+      const stillEdited = Array.from(edits.values()).some((other) => other.el === record.el && other.kind === "rich");
       if (stillEdited) richCurrent.set(record.el, record.oldHtml);
       else {
         richCurrent.delete(record.el);
         richOriginals.delete(record.el);
       }
-    } else {
+    } else if (record.kind === "image") {
       if (later?.kind === "image") {
         later.src = record.src;
         later.srcset = record.srcset;
@@ -1931,6 +1979,9 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       setAttr(record.el, "srcset", record.srcset);
       setAttr(record.el, "sizes", record.sizes);
       setAttr(record.el, "src", record.src);
+    } else {
+      if (later?.kind === record.kind) later.value = record.value;
+      else record.el.setAttribute(record.kind, record.value);
     }
     return record.el;
   };
@@ -2038,6 +2089,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       canvas?.format(message);
     } else if (message.type === "ek:git-set-text") {
       canvas?.setText(message);
+    } else if (message.type === "ek:git-set-property") {
+      canvas?.setProperty(message);
     } else if (message.type === "ek:git-preview-text") {
       canvas?.preview(message);
     } else if (message.type === "ek:git-get-outline") {
@@ -2052,15 +2105,24 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       // das Element erst markiert, wenn es wieder seinen Originalinhalt zeigt.
       const reason = message.reason.slice(0, 200);
       const affected = new Set<HTMLElement>();
+      // Linkziel und Alt-Text sperren nur sich selbst, nicht den Text des Elements.
+      const lockedProperties = new Map<HTMLElement, Property>();
       for (const editId of message.editIds) {
         if (structure?.lock(editId)) continue;
+        const kind = edits.get(editId)?.kind;
         const el = revert(editId);
-        if (el) affected.add(el);
+        if (!el) continue;
+        if (kind === "href" || kind === "alt") lockedProperties.set(el, kind);
+        else affected.add(el);
+      }
+      for (const [el, prop] of lockedProperties) {
+        for (const [otherId, other] of Array.from(edits)) if (other.el === el && other.kind === prop) revert(otherId);
+        unresolvableKeys.set(propertyKey(el, prop), reason);
       }
       for (const el of affected) {
         // Weitere, nicht genannte Edits desselben Elements wären danach unsichtbar
         // „offen“ – sie gehören zum selben, nicht auflösbaren Inhalt.
-        for (const [otherId, other] of Array.from(edits)) if (other.el === el) revert(otherId);
+        for (const [otherId, other] of Array.from(edits)) if (other.el === el && other.kind !== "href" && other.kind !== "alt") revert(otherId);
         unresolvableKeys.set(unresolvableKey(el, contentOf(el)), reason);
         el.setAttribute(UNRESOLVABLE_ATTR, reason);
         richOk.delete(el);

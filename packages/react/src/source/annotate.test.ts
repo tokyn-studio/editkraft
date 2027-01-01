@@ -119,8 +119,8 @@ describe("annotateSource", () => {
     const out = annotateSource(code, FILE);
     expect(out).toContain(`<Link data-ek-loc="app/page.tsx:4:4" href="/about">About us</Link>`);
     expect(out).toContain(`<Link data-ek-loc="app/page.tsx:5:4" href="/x" className="btn">{label}</Link>`);
-    expect(out).toContain(`<Link href="/logo"><Logo /></Link>`);
-    expect(out).toContain(`<Link href="/y"><span data-ek-loc="app/page.tsx:7:20">Inner</span></Link>`);
+    expect(out).toContain(`<Link data-ek-href="app/page.tsx:6:4" href="/logo"><Logo /></Link>`);
+    expect(out).toContain(`<Link data-ek-href="app/page.tsx:7:4" href="/y"><span data-ek-loc="app/page.tsx:7:20">Inner</span></Link>`);
     expect(out.split("\n").length).toBe(code.split("\n").length);
   });
 
@@ -446,5 +446,24 @@ describe("annotateSource – Sektionen (data-ek-section / data-ek-section-list)"
     const code = `export default function P() { return <main><section><h1>x</h1></section></main>; }`;
     for (const path of ["app/page.js", "src/app/(site)/page.jsx", "apps/web/app/page.tsx"]) expect(annotateSource(code, path), path).toContain("data-ek-section-list");
     for (const path of ["src/components/page.tsx", "page.tsx", "app/page.ts", "app/page.mdx"]) expect(annotateSource(code, path), path).not.toContain("data-ek-section");
+  });
+});
+
+describe("data-ek-href: Stelle eines Links ohne eigenen Text", () => {
+  it("nur an <a>/<Link> mit href und ohne data-ek-loc", () => {
+    const out = annotateSource(
+      [
+        `const A = () => <>`,
+        `  <a href="/a"><img src="/a.png" alt="" /></a>`,
+        `  <a name="anchor"><b>x</b></a>`,
+        `  <a {...props}><b>x</b></a>`,
+        `  <a href="/b">Text</a>`,
+        `  <svg><a href="/c"><path /></a></svg>`,
+        `</>;`,
+      ].join("\n"),
+      "src/a.tsx",
+    );
+    expect(out.match(/data-ek-href="[^"]*"/g)).toEqual([`data-ek-href="src/a.tsx:2:2"`]);
+    expect(annotateSource(out, "src/a.tsx")).toBe(out);
   });
 });

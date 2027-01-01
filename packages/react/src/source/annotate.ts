@@ -2,6 +2,9 @@ import { parse, type ParserPlugin } from "@babel/parser";
 
 /** Attributname, über den Bridge und Studio ein Element seiner Quelltext-Stelle zuordnen. */
 export const SOURCE_LOC_ATTR = "data-ek-loc";
+/** Stelle eines Links OHNE eigenen Text (Karte, Logo): sein Ziel lässt sich ändern, sein
+ *  Inhalt nicht. Eigenes Attribut, damit der Link nicht als Text gilt. */
+export const SOURCE_HREF_ATTR = "data-ek-href";
 /** Markiert Container, deren Inhalt per `dangerouslySetInnerHTML` gerendert wird
  *  (formatierter Text). Die Bridge zeigt sie an, macht sie aber noch nicht editierbar. */
 export const SOURCE_RICH_ATTR = "data-ek-rich";
@@ -220,6 +223,9 @@ function escapeAttr(value: string): string {
  * Zeilennummern bleiben identisch. Nicht parsebarer Code und Dateien
  * ohne JSX kommen unverändert zurück.
  *
+ * `<a>`/`<Link>` mit `href`, aber ohne eigenen Text bekommen statt `data-ek-loc`
+ * das Attribut `data-ek-href` mit derselben Stelle (Linkziel änderbar).
+ *
  * Struktur (Listen und Sektionen):
  *  - `{<ausdruck>.map((item) => <El …/>)}`: das je Eintrag gelieferte Element
  *    bekommt `data-ek-list="<pfad>:<zeile>:<spalte>"` (Position des Bezeichners
@@ -387,6 +393,9 @@ export function collectAnnotations(code: string, relPath: string): SourceAnnotat
           ? ` ${SOURCE_MIXED_ATTR}="1"`
           : "";
       text = ` ${SOURCE_LOC_ATTR}="${file}:${line}:${column}"${rich}${mixed}`;
+    } else if ((tag === "a" || isLink) && hasAttr("href") && !hasAttr(SOURCE_LOC_ATTR) && !hasAttr(SOURCE_HREF_ATTR)) {
+      const { line, column } = opening.loc.start;
+      text = ` ${SOURCE_HREF_ATTR}="${file}:${line}:${column}"`;
     }
     text += extra.get(node) ?? "";
     if (text === "") return;

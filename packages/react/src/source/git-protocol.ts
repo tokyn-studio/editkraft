@@ -12,6 +12,7 @@ import type {
   EkGitPreviewTextMessage,
   EkGitRevertMessage,
   EkGitSelectMessage,
+  EkGitSetPropertyMessage,
   EkGitSetScrollMessage,
   EkGitSetTextMessage,
   EkGitStructureMessage,
@@ -42,6 +43,7 @@ export type GitStudioMessage =
   | EkGitActionMessage
   | EkGitFormatMessage
   | EkGitSetTextMessage
+  | EkGitSetPropertyMessage
   | EkGitPreviewTextMessage
   | EkGitGetOutlineMessage;
 
@@ -54,6 +56,7 @@ export type GitSiteMessage = Extract<
       | "ek:git-navigated"
       | "ek:git-text-edit"
       | "ek:git-rich-edit"
+      | "ek:git-property-edit"
       | "ek:git-image-pick"
       | "ek:git-scroll"
       | "ek:git-key"
@@ -214,6 +217,9 @@ export function parseGitStudioMessage(data: unknown): GitStudioMessage | null {
     case "ek:git-set-text":
       if (!isId(data.id) || !isText(data.text, MAX_TEXT)) return null;
       return { ...envelope, type: "ek:git-set-text", id: data.id, text: data.text };
+    case "ek:git-set-property":
+      if (!isId(data.id) || (data.prop !== "href" && data.prop !== "alt") || !isText(data.value, MAX_VALUE)) return null;
+      return { ...envelope, type: "ek:git-set-property", id: data.id, prop: data.prop, value: data.value };
     case "ek:git-preview-text":
       if (!isId(data.id) || (data.text !== null && !isText(data.text, MAX_TEXT))) return null;
       return { ...envelope, type: "ek:git-preview-text", id: data.id, text: data.text };

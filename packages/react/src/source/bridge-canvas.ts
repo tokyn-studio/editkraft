@@ -8,6 +8,7 @@ import type {
   EkGitPreviewTextMessage,
   EkGitSelectionMessage,
   EkGitSelectMessage,
+  EkGitSetPropertyMessage,
   EkGitSetTextMessage,
 } from "@editkraft/schema";
 import { CANVAS_ATTR, REVEAL_ATTR, type Structure } from "./bridge-structure";
@@ -52,6 +53,8 @@ type Format = NonNullable<EkGitSelectionMessage["format"]>;
 /** Laufende Sitzung. `format` nur bei formatiertem Text. */
 export type Session = { el: HTMLElement; list: boolean; format: Format | null };
 
+export type Property = EkGitSetPropertyMessage["prop"];
+
 export interface CanvasContext {
   post(message: GitSiteMessage): void;
   leaf(target: Element): Leaf | null;
@@ -60,6 +63,10 @@ export interface CanvasContext {
   finish(commit: boolean): void;
   /** Liefert einen Code, wenn nichts geändert wurde. */
   setText(el: HTMLElement, text: string): string | null;
+  /** Warum sich Linkziel bzw. Alt-Text von `el` nicht ändern lässt. */
+  propertyLock(el: HTMLElement, prop: Property): string | null;
+  /** Liefert einen Code, wenn nichts geändert wurde. `target` = ausgewähltes Element. */
+  setProperty(el: HTMLElement, prop: Property, value: string, target: string): string | null;
   format(command: EkGitFormatMessage["command"], value?: string): string | null;
   /** Zeigt einen Text nur an (`null` = wieder der eigene). Höchstens einer zugleich. */
   preview(el: HTMLElement | null, text: string | null): void;
@@ -83,6 +90,7 @@ export interface Canvas {
   action(message: EkGitActionMessage): void;
   format(message: EkGitFormatMessage): void;
   setText(message: EkGitSetTextMessage): void;
+  setProperty(message: EkGitSetPropertyMessage): void;
   preview(message: EkGitPreviewTextMessage): void;
   outline(): void;
   over(target: EventTarget | null): void;
@@ -254,6 +262,10 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     return [...(kind === "image" ? ["replace"] : kind === "rich" ? ["edit"] : ["edit", "set_text"]), ...open];
   };
 
+  /** Der Link um das Element bzw. das Bild selbst. */
+  const carrier = ({ el, kind }: Found, prop: Property): HTMLElement | null =>
+    kind === "item" || kind === "section" ? null : prop === "href" ? el.closest<HTMLElement>("a[href]") : el instanceof HTMLImageElement ? el : null;
+
   const directionOf = (el: HTMLElement): "row" | "column" => {
     const list = el.getAttribute("data-ek-list");
     const [a, b] = Array.from(el.parentElement?.children ?? []).filter((child) => child.getAttribute("data-ek-list") === list).map(rectOf);
@@ -263,7 +275,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
   const node = (found: Found, full: boolean): EkGitCanvasNode => {
     const { el, kind, locked } = found;
     const leaf = kind !== "item" && kind !== "section";
-    const link = leaf ? el.closest("a[href]") : null;
+    const link = carrier(found, "href");
     const text = full && leaf && kind !== "image" ? ctx.text(el) : null;
     const src = el instanceof HTMLImageElement ? ctx.src(el) : "";
     const loc = el.getAttribute(ctx.locAttr);
@@ -281,14 +293,13 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       ...(loc && loc.length <= MAX_LOC ? { loc } : {}),
       ...(kind === "item" ? { direction: directionOf(el) } : {}),
       ...(text !== null && text.length <= MAX_TEXT ? { text } : {}),
-      // Ziel und Alt-Text ändert noch keine Bridge: erst muss das Studio sie im Quelltext auflösen können.
-      ...(link ? { link: { href: clip(link.getAttribute("href")!, MAX_URL), locked: "not_supported" } } : {}),
+      ...(link ? { link: { href: clip(link.getAttribute("href")!, MAX_URL), locked: ctx.propertyLock(link, "href") } } : {}),
       ...(el instanceof HTMLImageElement
         ? {
             image: {
               src: /^(data|blob):/i.test(src) ? "" : clip(src, MAX_URL),
               alt: clip(el.getAttribute("alt") ?? "", MAX_URL),
-              altLocked: "not_supported",
+              altLocked: ctx.propertyLock(el, "alt"),
             },
           }
         : {}),
@@ -673,6 +684,14 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       if (composing) return push("composing");
       if (ctx.session()?.el === found.el) focusSession();
       push(ctx.setText(found.el, text) ?? undefined);
+    },
+    setProperty({ id, prop, value }) {
+      if (!on) return;
+      const found = byKnownId(id);
+      if (!found) return push("gone");
+      const el = carrier(found, prop);
+      if (!el || ctx.propertyLock(el, prop)) return push("not_available");
+      push(ctx.setProperty(el, prop, value, id) ?? undefined);
     },
     preview({ id, text }) {
       if (!on) return;

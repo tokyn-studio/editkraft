@@ -271,6 +271,7 @@ slashes, line 1-based, column 0-based, both of the opening tag's `<`.
 | Any other lowercase tag: react-three-fiber elements (`<mesh>`, `<group>`, `<primitive>` …), everything inside `<svg>` / `<math>` (including `<a>`, `<title>`, `<text>` there), form fields (`input`, `select`, `option`, `textarea`), table scaffolding (`table`, `tbody`, `tr`), document and metadata tags | nothing — never annotated |
 | `<img>` and `<Image>` (by name) | `data-ek-loc`, always |
 | `<Link>` (by name) with text/expression children | `data-ek-loc` (`next/link` and react-router's `Link` forward it to their `<a>`) |
+| `<a>` and `<Link>` with an `href` attribute but no text of their own — a linked card or logo | `data-ek-href` (same format): the link target can be edited, the element is not a text |
 | Host element with `dangerouslySetInnerHTML` | `data-ek-loc` + `data-ek-rich="1"` |
 | Text assembled from parts: more than one expression child, or text mixed with an expression — `<p>© {year} {name}</p>` | `data-ek-loc` + `data-ek-mixed="1"` |
 | Any other component — `<Button>`, `<motion.div>`, `<Trans>` | not annotated |
@@ -639,6 +640,13 @@ iframe from what the bridge reports.
 - **Showing a suggestion.** `ek:git-preview-text` displays a text without making it
   a change: nothing is reported, `text` in `ek:git-selection` stays the real one,
   and any other action ends the preview. Send `ek:git-set-text` to adopt it.
+- **Link target and alt text.** `link` and `image` in `ek:git-selection` carry their
+  own lock (`link.locked`, `image.altLocked`), independent of the text. When it is
+  `null`, `ek:git-set-property` changes `href` or `alt` and the bridge reports
+  `ek:git-property-edit`; undo with `ek:git-revert`. Targets start with
+  `https://`, `http://`, `mailto:`, `tel:`, `/` or `#` (else `link_unsafe`). An empty alt text
+  marks a decorative image. Following a link uses the page's own router, so a changed
+  target takes effect there only after the preview was rebuilt.
 - **Keyboard**, while the page has the focus and something is selected:
   <kbd>↑</kbd>/<kbd>↓</kbd> previous/next text or image, <kbd>Enter</kbd> edit or go
   into, <kbd>Shift</kbd>+<kbd>Enter</kbd> parent, <kbd>Alt</kbd>+arrows move,
@@ -673,7 +681,8 @@ tool as absent and an unknown lock as a general "can't be edited here".
 | `twin` | Another item looks the same: change its text first. |
 | `checking` | The Studio has not answered `ek:git-lists` yet. |
 | `not_enabled` | List and section tools are switched off. |
-| `not_supported` | This bridge can't change the property yet (link target, alt text). |
+| `not_in_source` | The image has no `alt` attribute, so there is nothing to replace. |
+| `not_supported` | This bridge can't change the property yet (link target, alt text in older versions). |
 
 `message` reports why the last command did nothing: `gone`, `not_available`,
 `composing`, `empty_text`, `unreadable`, `link_unsafe`, `link_needs_selection`,
@@ -692,6 +701,7 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-navigated` | site → Studio | `pathname` | Client-side route change inside the iframe. |
 | `ek:git-text-edit` | site → Studio | `editId`, `loc`, `pathname`, `oldText`, `newText`, `tag`, `occurrence?`, `context?`, `target?` | A text was changed inline. `target` = element id, with the canvas on. |
 | `ek:git-rich-edit` | site → Studio | `editId`, `loc`, `pathname`, `oldHtml`, `newHtml`, `oldText`, `newText`, `tag`, `occurrence?`, `context?`, `formattingChanged?`, `target?` | A formatted block was changed. |
+| `ek:git-property-edit` | site → Studio | `editId`, `target`, `prop`, `loc`, `pathname`, `tag`, `oldValue`, `newValue`, `near` | A link target (`prop: "href"`) or alt text (`"alt"`) was changed. `loc` and `tag` belong to the link or image, `target` is the selected element. `near` = text of the link or address of the image, to tell data entries apart. |
 | `ek:git-image-pick` | site → Studio | `editId`, `loc`, `pathname`, `src`, `alt` | An image was clicked; the Studio opens its picker. |
 | `ek:git-image-set` | Studio → site | `editId`, `src` | Swap the displayed image locally. |
 | `ek:git-revert` | Studio → site | `editId` | Undo that edit locally (old text / old formatted text / old image). |
@@ -710,6 +720,7 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-action` | Studio → site | `id`, `action` | `edit`, `done`, `cancel`, `hold`, `resume`, `replace`, `open`, `up`, `down`, `duplicate`, `remove`, `add`, `hide`, `show`. Anything not in the element's `tools` is ignored. |
 | `ek:git-format` | Studio → site | `command`, `value?` | `bold`, `italic`, `link`, `list`, `clear` in the running formatted edit. |
 | `ek:git-set-text` | Studio → site | `id`, `text` | Replace a plain text. Outside an edit the bridge answers with `ek:git-text-edit` (undo: `ek:git-revert`); inside one it is part of the browser's undo history. |
+| `ek:git-set-property` | Studio → site | `id`, `prop`, `value` | Replace the target of the link around the element, or the alt text of the image. |
 | `ek:git-preview-text` | Studio → site | `id`, `text` or `null` | Show a text without changing it; `null` shows the real one again. |
 | `ek:git-get-outline` | Studio → site | — | Ask for `ek:git-outline`. |
 | `ek:git-selection` | site → Studio | `hover`, `selected`, `editing`, `held`, `previewing?`, `format?`, `message?` | What is under the pointer and what is selected. Replaces the previous one. Elements carry `id` (valid for this page load), `kind`, `tag`, `label`, `rect`, `ancestors`, `tools`, `locked`, `loc?`, for items `direction?`, and for texts and images `text?` (selection only), `link?`, `image?`. |

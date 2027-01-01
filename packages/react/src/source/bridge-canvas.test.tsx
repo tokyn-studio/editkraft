@@ -191,7 +191,7 @@ describe("Canvas: Auswahl", () => {
     });
     expect(fireEvent.click(q("#cta"))).toBe(false);
     expect(clicks).toEqual([]);
-    expect(selected()).toMatchObject({ kind: "text", link: { href: "/book", locked: "not_supported" }, tools: ["edit", "set_text", "open"] });
+    expect(selected()).toMatchObject({ kind: "text", link: { href: "/book", locked: null }, tools: ["edit", "set_text", "open"] });
     action("open");
     expect(clicks).toEqual([false]);
   });
@@ -204,7 +204,7 @@ describe("Canvas: Auswahl", () => {
       kind: "image",
       label: "A horse",
       tools: ["replace"],
-      image: { src: "/photo.jpg", alt: "A horse", altLocked: "not_supported" },
+      image: { src: "/photo.jpg", alt: "A horse", altLocked: null },
     });
     action("replace");
     expect(sent("ek:git-image-pick")[0]).toMatchObject({ src: "/photo.jpg" });
@@ -691,5 +691,100 @@ describe("Canvas: Vorgaben des Entwurfs", () => {
     expect(fireEvent.keyDown(q("h1"), { key: "Tab" })).toBe(false);
     expect(sent("ek:git-shortcut").at(-1).shortcut).toBe("tools");
     expect(selection()).toMatchObject({ editing: true, held: true });
+  });
+});
+
+describe("Canvas: Linkziel und Alt-Text", () => {
+  const set = (prop: "href" | "alt", value: string, id = selected().id) => fromStudio(createMessage("ek:git-set-property", { id, prop, value }));
+  const edits = () => sent("ek:git-property-edit");
+  function add(html: string): HTMLElement {
+    const box = document.createElement("div");
+    box.innerHTML = html;
+    q("#hero").append(box);
+    return box;
+  }
+
+  it("Linkziel: zeigt es an, meldet die Stelle des Links und lässt sich zurücknehmen – auch in der Mitte einer Folge", () => {
+    start();
+    fireEvent.click(q("#cta"));
+    set("href", " /contact ");
+    expect(q("#cta").getAttribute("href")).toBe("/contact");
+    expect(selected().link).toEqual({ href: "/contact", locked: null });
+    expect(edits()).toEqual([
+      expect.objectContaining({ prop: "href", loc: "app/page.tsx:4:90", tag: "a", pathname: "/", oldValue: "/book", newValue: "/contact", near: "Book now", target: selected().id }),
+    ]);
+    set("href", "/team");
+    expect(edits()[1]).toMatchObject({ oldValue: "/contact", newValue: "/team" });
+    fromStudio(createMessage("ek:git-revert", { editId: edits()[0].editId }));
+    expect(q("#cta").getAttribute("href")).toBe("/team");
+    fromStudio(createMessage("ek:git-revert", { editId: edits()[1].editId }));
+    expect(q("#cta").getAttribute("href")).toBe("/book");
+    expect(selected().link!.href).toBe("/book");
+  });
+
+  it("Karte: der umschließende Link trägt seine eigene Stelle, nicht die des Texts", () => {
+    start();
+    const box = add('<a data-ek-href="src/card.tsx:3:4" href="/a"><h4 data-ek-loc="src/card.tsx:4:6">Card</h4><p>Body</p></a>');
+    fireEvent.click(box.querySelector("h4")!);
+    set("href", "https://example.com/?a=1&b=2");
+    expect(edits()[0]).toMatchObject({ loc: "src/card.tsx:3:4", tag: "a", near: "Card Body" });
+  });
+
+  it("Alt-Text: leer ist erlaubt (dekorativ), fehlt er im Element, ist er gesperrt", () => {
+    start();
+    fireEvent.click(q("#photo"));
+    set("alt", "  A   brown\nhorse ");
+    expect(q("#photo").getAttribute("alt")).toBe("A brown horse");
+    expect(edits()[0]).toMatchObject({ prop: "alt", tag: "img", loc: "app/page.tsx:4:99", oldValue: "A horse", newValue: "A brown horse", near: "/photo.jpg" });
+    set("alt", "");
+    expect(edits()[1]).toMatchObject({ newValue: "" });
+    const box = add('<img data-ek-loc="a.tsx:1:1" src="/x.png">');
+    fireEvent.click(box.querySelector("img")!);
+    expect(selected().image).toMatchObject({ alt: "", altLocked: "not_in_source" });
+    set("alt", "X");
+    expect(selection().message).toBe("not_available");
+    expect(edits()).toHaveLength(2);
+  });
+
+  it("unsichere Ziele, Ziele ohne Link und gleiche Werte ändern nichts", () => {
+    start();
+    fireEvent.click(q("#cta"));
+    for (const value of ["javascript:alert(1)", " java\nscript:alert(1)", "data:text/html,x", "//evil.test", "contact", ""]) {
+      set("href", value);
+      expect(selection().message, value).toBe("link_unsafe");
+    }
+    set("href", "/book");
+    set("alt", "x");
+    expect(selection().message).toBe("not_available");
+    fireEvent.click(q("h1"));
+    set("href", "/x");
+    expect(selection().message).toBe("not_available");
+    set("href", "/x", "n999");
+    expect(selection().message).toBe("gone");
+    expect(edits()).toEqual([]);
+  });
+
+  it("gesperrt: ohne Stelle, im ungespeicherten Eintrag und nach Ablehnung durch das Studio", () => {
+    start();
+    const box = add('<a href="/a"><h4 data-ek-loc="a.tsx:4:6">Card</h4></a>');
+    fireEvent.click(box.querySelector("h4")!);
+    expect(selected().link).toEqual({ href: "/a", locked: "not_annotated" });
+    fireEvent.click(q("#cta"));
+    fromStudio(createMessage("ek:git-set-text", { id: selected().id, text: "Reserve" }));
+    set("href", "/contact");
+    fromStudio(createMessage("ek:git-mark-unresolvable", { editIds: [edits()[0].editId], reason: "not_found" }));
+    expect(q("#cta").getAttribute("href")).toBe("/book");
+    // Nur das Ziel ist gesperrt; die offene Textänderung bleibt.
+    expect(selected()).toMatchObject({ locked: null, text: "Reserve", link: { href: "/book", locked: "managed_elsewhere" } });
+  });
+
+  it("wird der Text abgelehnt, bleibt die Änderung am Ziel bestehen", () => {
+    start();
+    fireEvent.click(q("#cta"));
+    fromStudio(createMessage("ek:git-set-text", { id: selected().id, text: "Reserve" }));
+    set("href", "/contact");
+    fromStudio(createMessage("ek:git-mark-unresolvable", { editIds: [sent("ek:git-text-edit")[0].editId], reason: "not_found" }));
+    expect(q("#cta").textContent).toContain("Book now");
+    expect(selected()).toMatchObject({ locked: "managed_elsewhere", link: { href: "/contact", locked: null } });
   });
 });
