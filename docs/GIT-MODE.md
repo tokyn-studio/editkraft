@@ -639,7 +639,7 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-lists` | site → Studio | `lists: [{ id, listLoc, listSrc?, items }]` | The lists on the page, asking what may be changed. Sent after `checked: true`, after a navigation and when new lists appear. `items` = fingerprints of all items; at most 30 lists and 200 items per message. |
 | `ek:git-list-tools` | Studio → site | `lists: [{ id, add, items }]` | The answer: `add` per list, and per item the allowed `move` / `duplicate` / `remove`. Only these are shown. Carries no reasons, paths or source; saving is checked again. |
 | `ek:git-list-op` | site → Studio | `editId`, `listLoc`, `listSrc?`, `route`, `op`, `index`, `toIndex?`, `itemFingerprint`, `count`, `label?` | A list item was moved, duplicated, removed or added. |
-| `ek:git-section-op` | site → Studio | `editId`, `sectionLoc`, `route`, `op`, `toIndex?`, `count`, `sectionsKey?`, `files?`, `label?` | A section was moved, hidden or shown. |
+| `ek:git-section-op` | site → Studio | `editId`, `sectionLoc`, `route`, `op`, `index?`, `toIndex?`, `count`, `sectionsKey?`, `files?`, `label?` | A section was moved, hidden or shown. |
 
 Field notes:
 
@@ -722,6 +722,8 @@ these fields.
 - `index` and `count` describe the list **before this operation**, including
   earlier operations that are not saved yet. For `add`, `index` is the last item,
   which serves as the template. Apply operations of one list in order.
+  For sections, `index` is the position before the operation. It is optional
+  (older bridges omit it) and meant for display only.
 - `itemFingerprint: { texts, images }` holds up to 12 original texts and image
   sources of the item. Texts assembled from parts are only included when the item
   has no other text. Check them against the array element at `index`.

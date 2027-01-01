@@ -652,7 +652,7 @@ export function createStructure(ctx: StructureContext): Structure {
 
   // --- Sektions-Operationen -------------------------------------------------------
 
-  const sendSectionOp = (el: HTMLElement, op: "move" | "hide" | "show", count: number, step: Step, toIndex?: number) => {
+  const sendSectionOp = (el: HTMLElement, op: "move" | "hide" | "show", index: number, count: number, step: Step, toIndex?: number) => {
     const info = sections.get(el);
     if (!info) return;
     const editId = ctx.newEditId();
@@ -666,6 +666,7 @@ export function createStructure(ctx: StructureContext): Structure {
         sectionLoc: info.loc,
         route: window.location.pathname,
         op,
+        index,
         ...(toIndex === undefined ? {} : { toIndex }),
         count,
         sectionsKey: info.key,
@@ -687,6 +688,7 @@ export function createStructure(ctx: StructureContext): Structure {
     sendSectionOp(
       el,
       "move",
+      index,
       all.length,
       { el, undo: putBack(el, parent, before) },
       index + direction,
@@ -716,7 +718,7 @@ export function createStructure(ctx: StructureContext): Structure {
     const previous = hiddenState.get(el);
     const ghost = el.getAttribute(GHOST_ATTR);
     applyHidden(el, !wasHidden);
-    sendSectionOp(el, wasHidden ? "show" : "hide", all.length, {
+    sendSectionOp(el, wasHidden ? "show" : "hide", all.indexOf(el), all.length, {
       el,
       undo: () => {
         if (previous === undefined) hiddenState.delete(el);

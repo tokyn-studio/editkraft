@@ -444,6 +444,7 @@ export type EkGitListOpMessage = z.infer<typeof ekGitListOpMessage>;
  * mit `data-ek-sections`) verschoben, ausgeblendet oder wieder eingeblendet.
  *
  *  - `sectionLoc`: Position des Sektions-Elements im Quelltext der Seite.
+ *  - `index` (optional): Position der Sektion vor der Operation, nur für die Anzeige.
  *  - `toIndex`: nur `move` – Zielposition unter den Sektionen.
  *  - `count`: Anzahl der Sektionen des Containers.
  *  - `sectionsKey` (optional): Prüfsumme über Tags, Positionen und Quelltext aller Sektionen
@@ -462,6 +463,7 @@ export const ekGitSectionOpMessage = z.object({
   sectionLoc: z.string().min(1).max(500),
   route: z.string().max(2000),
   op: z.enum(["move", "hide", "show"]),
+  index: z.number().int().nonnegative().max(1000).optional(),
   toIndex: z.number().int().nonnegative().max(1000).optional(),
   count: z.number().int().positive().max(1000),
   sectionsKey: z.string().max(64).optional(),

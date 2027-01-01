@@ -328,6 +328,7 @@ describe("Struktur: Sektionen", () => {
     expect(message).toMatchObject({
       sectionLoc: "app/page.tsx:5:6",
       op: "move",
+      index: 1,
       toIndex: 0,
       count: 3,
       sectionsKey: "1a2b3c4d",
