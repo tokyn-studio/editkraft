@@ -525,7 +525,6 @@ export const EK_GIT_CANVAS_FEATURE = "canvas";
  *  - `twin`: ein anderer Eintrag sieht gleich aus – erst den Text ändern
  *  - `checking`: Auskunft des Studios steht aus
  *  - `not_enabled`: Listen-/Sektions-Werkzeuge sind nicht eingeschaltet
- *  - `not_in_source`: das Element hat das Attribut nicht (Bild ohne `alt`) – es gibt nichts zu ersetzen
  *  - `not_supported`: diese Bridge kann die Eigenschaft noch nicht ändern
  */
 export const EK_GIT_LOCK_CODES = [
@@ -539,7 +538,6 @@ export const EK_GIT_LOCK_CODES = [
   "twin",
   "checking",
   "not_enabled",
-  "not_in_source",
   "not_supported",
 ] as const;
 

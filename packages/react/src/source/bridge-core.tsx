@@ -97,8 +97,8 @@ type EditRecord =
       srcset: string | null;
       sizes: string | null;
     }
-  // Linkziel oder Alt-Text; `value` = Attribut vor diesem Edit.
-  | { kind: Property; el: HTMLElement; value: string }
+  // Linkziel oder Alt-Text; `value` = Attribut vor diesem Edit (`null` = fehlte).
+  | { kind: Property; el: HTMLElement; value: string | null }
   // `saved` = Klone des Inhalts vor diesem Edit, `oldHtml` = dessen Markup.
   | { kind: "rich"; el: HTMLElement; saved: Node[]; oldHtml: string };
 
@@ -1753,19 +1753,18 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       ? "unsaved_item"
       : !propertyLoc(el, prop)
         ? "not_annotated"
-        : !el.hasAttribute(prop)
-          ? "not_in_source"
-          : unresolvableKeys.has(propertyKey(el, prop))
-            ? "managed_elsewhere"
-            : null;
+        : unresolvableKeys.has(propertyKey(el, prop))
+          ? "managed_elsewhere"
+          : null;
 
   const setProperty = (el: HTMLElement, prop: Property, input: string, target: string): string | null => {
     const value = prop === "alt" ? collapseText(input) : input.trim();
     if (prop === "href" && !isSafeRichHref(value)) return "link_unsafe";
-    const old = el.getAttribute(prop)!;
+    const before = el.getAttribute(prop);
+    const old = before ?? "";
     if (value === old) return null;
     const editId = newEditId();
-    edits.set(editId, { kind: prop, el, value: old });
+    edits.set(editId, { kind: prop, el, value: before });
     el.setAttribute(prop, value);
     post(
       createGitMessage("ek:git-property-edit", {
@@ -2075,7 +2074,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       setAttr(record.el, "src", record.src);
     } else {
       if (later?.kind === record.kind) later.value = record.value;
-      else record.el.setAttribute(record.kind, record.value);
+      else setAttr(record.el, record.kind, record.value);
     }
     return record.el;
   };

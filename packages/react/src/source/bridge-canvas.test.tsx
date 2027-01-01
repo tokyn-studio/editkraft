@@ -731,7 +731,7 @@ describe("Canvas: Linkziel und Alt-Text", () => {
     expect(edits()[0]).toMatchObject({ loc: "src/card.tsx:3:4", tag: "a", near: "Card Body" });
   });
 
-  it("Alt-Text: leer ist erlaubt (dekorativ), fehlt er im Element, ist er gesperrt", () => {
+  it("Alt-Text: leer ist erlaubt (dekorativ); fehlt das Attribut, wird es ergänzt und beim Zurücknehmen entfernt", () => {
     start();
     fireEvent.click(q("#photo"));
     set("alt", "  A   brown\nhorse ");
@@ -740,11 +740,21 @@ describe("Canvas: Linkziel und Alt-Text", () => {
     set("alt", "");
     expect(edits()[1]).toMatchObject({ newValue: "" });
     const box = add('<img data-ek-loc="a.tsx:1:1" src="/x.png">');
-    fireEvent.click(box.querySelector("img")!);
-    expect(selected().image).toMatchObject({ alt: "", altLocked: "not_in_source" });
-    set("alt", "X");
-    expect(selection().message).toBe("not_available");
+    const img = box.querySelector("img")!;
+    fireEvent.click(img);
+    expect(selected().image).toMatchObject({ alt: "", altLocked: null });
+    set("alt", " ");
     expect(edits()).toHaveLength(2);
+    expect(img.hasAttribute("alt")).toBe(false);
+    set("alt", "X");
+    expect(edits()[2]).toMatchObject({ prop: "alt", loc: "a.tsx:1:1", oldValue: "", newValue: "X", near: "/x.png" });
+    fromStudio(createMessage("ek:git-revert", { editId: edits()[2].editId }));
+    expect(img.hasAttribute("alt")).toBe(false);
+    fromStudio(createMessage("ek:git-reapply", { editId: edits()[2].editId }));
+    expect(img.getAttribute("alt")).toBe("X");
+    const unknown = add('<img src="/y.png">').querySelector("img")!;
+    fireEvent.click(unknown);
+    expect(selected().image).toMatchObject({ altLocked: "not_annotated" });
   });
 
   it("unsichere Ziele, Ziele ohne Link und gleiche Werte ändern nichts", () => {

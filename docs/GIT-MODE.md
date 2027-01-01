@@ -661,7 +661,8 @@ iframe from what the bridge reports.
   `null`, `ek:git-set-property` changes `href` or `alt` and the bridge reports
   `ek:git-property-edit`; undo with `ek:git-revert`. Targets start with
   `https://`, `http://`, `mailto:`, `tel:`, `/` or `#` (else `link_unsafe`). An empty alt text
-  marks a decorative image. Following a link uses the page's own router, so a changed
+  marks a decorative image. An image without the attribute reports `oldValue: ""`; the
+  Studio then adds `alt` to the element. Following a link uses the page's own router, so a changed
   target takes effect there only after the preview was rebuilt.
 - **Keyboard**, while the page has the focus and something is selected:
   <kbd>↑</kbd>/<kbd>↓</kbd> previous/next text or image, <kbd>Enter</kbd> edit or go
@@ -699,7 +700,6 @@ tool as absent and an unknown lock as a general "can't be edited here".
 | `twin` | Another item looks the same: change its text first. |
 | `checking` | The Studio has not answered `ek:git-lists` yet. |
 | `not_enabled` | List and section tools are switched off. |
-| `not_in_source` | The image has no `alt` attribute, so there is nothing to replace. |
 | `not_supported` | This bridge can't change the property yet (link target, alt text in older versions). |
 
 `message` reports why the last command did nothing: `gone`, `not_available`,
