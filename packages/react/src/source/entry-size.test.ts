@@ -98,7 +98,8 @@ describe.each([
     // dort gilt weiter ENTRY_BUDGET_GZIP.
     // 19 → 27 KB: Auswahl-Modell (`ek:git-canvas`) samt Textzeilen, Vorschau und Tastatur. Die Oberfläche in der Seite (Pill, Leisten) muss für ältere
     // Studios daneben bestehen bleiben; entfällt sie einmal, sinkt das Budget wieder.
-    expect(result.dynamicGzip).toBeLessThan(27 * 1024);
+    // 27 → 27,25 KB: die Auswahl nennt die Stelle von Linkziel und Alt-Text (Nachfrage des Studios vor der Eingabe).
+    expect(result.dynamicGzip).toBeLessThan(27.25 * 1024);
   });
 });
 

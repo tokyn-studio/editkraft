@@ -55,6 +55,8 @@ export type Session = { el: HTMLElement; list: boolean; format: Format | null };
 
 export type Property = EkGitSetPropertyMessage["prop"];
 
+type PropertySource = NonNullable<NonNullable<EkGitCanvasNode["link"]>["source"]>;
+
 export interface CanvasContext {
   /** Kennung der Bridge (`ek:git-ready`), Teil jeder id. */
   instance: string;
@@ -67,6 +69,8 @@ export interface CanvasContext {
   setText(el: HTMLElement, text: string): string | null;
   /** Warum sich Linkziel bzw. Alt-Text von `el` nicht ändern lässt. */
   propertyLock(el: HTMLElement, prop: Property): string | null;
+  /** Stelle im Quelltext, mit der das Studio vorab nachfragt; fehlt bei einer Sperre. */
+  propertySource(el: HTMLElement, prop: Property): PropertySource | undefined;
   /** Liefert einen Code, wenn nichts geändert wurde. `target` = ausgewähltes Element. */
   setProperty(el: HTMLElement, prop: Property, value: string, target: string): string | null;
   format(command: EkGitFormatMessage["command"], value?: string): string | null;
@@ -302,13 +306,14 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       ...(loc && loc.length <= MAX_LOC ? { loc } : {}),
       ...(kind === "item" ? { direction: directionOf(el) } : {}),
       ...(text !== null && text.length <= MAX_TEXT ? { text } : {}),
-      ...(link ? { link: { href: clip(link.getAttribute("href")!, MAX_URL), locked: ctx.propertyLock(link, "href") } } : {}),
+      ...(link ? { link: { href: clip(link.getAttribute("href")!, MAX_URL), locked: ctx.propertyLock(link, "href"), source: full ? ctx.propertySource(link, "href") : undefined } } : {}),
       ...(el instanceof HTMLImageElement
         ? {
             image: {
               src: /^(data|blob):/i.test(src) ? "" : clip(src, MAX_URL),
               alt: clip(el.getAttribute("alt") ?? "", MAX_URL),
               altLocked: ctx.propertyLock(el, "alt"),
+              source: full ? ctx.propertySource(el, "alt") : undefined,
             },
           }
         : {}),
@@ -713,7 +718,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       const found = byKnownId(id);
       if (!found) return push("gone");
       const el = carrier(found, prop);
-      if (!el || ctx.propertyLock(el, prop)) return push("not_available");
+      if (!el) return push("not_available");
       push(ctx.setProperty(el, prop, value, id) ?? undefined);
     },
     preview({ id, text }) {

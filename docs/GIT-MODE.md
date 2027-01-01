@@ -657,7 +657,8 @@ iframe from what the bridge reports.
   a change: nothing is reported, `text` in `ek:git-selection` stays the real one,
   and any other action ends the preview. Send `ek:git-set-text` to adopt it.
 - **Link target and alt text.** `link` and `image` in `ek:git-selection` carry their
-  own lock (`link.locked`, `image.altLocked`), independent of the text. When it is
+  own lock (`link.locked`, `image.altLocked`), independent of the text, and for the
+  selected element `source`, its place in the code. When it is
   `null`, `ek:git-set-property` changes `href` or `alt` and the bridge reports
   `ek:git-property-edit`; undo with `ek:git-revert`. Targets start with
   `https://`, `http://`, `mailto:`, `tel:`, `/` or `#` (else `link_unsafe`). An empty alt text

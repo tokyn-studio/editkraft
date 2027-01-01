@@ -694,6 +694,13 @@ const canvasRect = z.object({
 });
 export type EkGitCanvasRect = z.infer<typeof canvasRect>;
 
+/**
+ * Wo Linkziel bzw. Alt-Text im Quelltext stehen – dieselben Angaben wie in
+ * `ek:git-property-edit`. Damit fragt das Studio vor der Eingabe nach, ob sich
+ * die Stelle ändern lässt. Nur bei `selected` und nur, wenn nichts gesperrt ist.
+ */
+const propertySource = z.object({ loc: z.string().max(500), pathname: z.string().max(2000), tag: z.string().max(40), near: z.string().max(300) });
+
 const canvasNode = z.object({
   /** Gilt für einen Seiten-Load. */
   id: canvasId,
@@ -715,8 +722,8 @@ const canvasNode = z.object({
   /** Aktueller Text (Whitespace normalisiert); fehlt, wenn er länger als 10 000 Zeichen ist. */
   text: z.string().max(10_000).optional(),
   /** Ziel des Links, der das Element umschließt oder selbst einer ist. */
-  link: z.object({ href: z.string().max(2000), locked: canvasCode.nullable() }).optional(),
-  image: z.object({ src: z.string().max(2000), alt: z.string().max(2000), altLocked: canvasCode.nullable() }).optional(),
+  link: z.object({ href: z.string().max(2000), locked: canvasCode.nullable(), source: propertySource.optional() }).optional(),
+  image: z.object({ src: z.string().max(2000), alt: z.string().max(2000), altLocked: canvasCode.nullable(), source: propertySource.optional() }).optional(),
 });
 export type EkGitCanvasNode = z.infer<typeof canvasNode>;
 

@@ -192,7 +192,7 @@ describe("Canvas: Auswahl", () => {
     });
     expect(fireEvent.click(q("#cta"))).toBe(false);
     expect(clicks).toEqual([]);
-    expect(selected()).toMatchObject({ kind: "text", link: { href: "/book", locked: null }, tools: ["edit", "set_text", "open"] });
+    expect(selected()).toMatchObject({ kind: "text", link: { href: "/book", locked: null, source: { loc: expect.any(String) } }, tools: ["edit", "set_text", "open"] });
     action("open");
     expect(clicks).toEqual([false]);
   });
@@ -710,7 +710,7 @@ describe("Canvas: Linkziel und Alt-Text", () => {
     fireEvent.click(q("#cta"));
     set("href", " /contact ");
     expect(q("#cta").getAttribute("href")).toBe("/contact");
-    expect(selected().link).toEqual({ href: "/contact", locked: null });
+    expect(selected().link).toEqual({ href: "/contact", locked: null, source: { loc: "app/page.tsx:4:90", pathname: "/", tag: "a", near: "Book now" } });
     expect(edits()).toEqual([
       expect.objectContaining({ prop: "href", loc: "app/page.tsx:4:90", tag: "a", pathname: "/", oldValue: "/book", newValue: "/contact", near: "Book now", target: selected().id }),
     ]);
@@ -721,6 +721,19 @@ describe("Canvas: Linkziel und Alt-Text", () => {
     fromStudio(createMessage("ek:git-revert", { editId: edits()[1].editId }));
     expect(q("#cta").getAttribute("href")).toBe("/book");
     expect(selected().link!.href).toBe("/book");
+  });
+
+  it("nennt die Stelle nur bei der Auswahl und nur ohne Sperre – gleich wie beim Ändern", () => {
+    start();
+    fireEvent.pointerOver(q("#photo"));
+    expect(selection().hover?.image?.source).toBeUndefined();
+    fireEvent.click(q("#photo"));
+    const { source: altSource } = selected().image!;
+    expect(altSource).toEqual({ loc: "app/page.tsx:4:99", pathname: "/", tag: "img", near: "/photo.jpg" });
+    set("alt", "X");
+    expect(edits()[0]).toMatchObject(altSource!);
+    fireEvent.click(add('<a href="/q"><span data-ek-loc="a.tsx:9:9">Q</span></a>').querySelector("span")!);
+    expect(selected().link).toEqual({ href: "/q", locked: "not_annotated" });
   });
 
   it("Karte: der umschließende Link trägt seine eigene Stelle, nicht die des Texts", () => {

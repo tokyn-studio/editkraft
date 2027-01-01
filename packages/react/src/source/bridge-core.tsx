@@ -1757,7 +1757,19 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
           ? "managed_elsewhere"
           : null;
 
+  const propertySource = (el: HTMLElement, prop: Property) =>
+    propertyLock(el, prop)
+      ? undefined
+      : {
+          loc: propertyLoc(el, prop)!.slice(0, 500),
+          pathname: window.location.pathname,
+          tag: el.localName,
+          near: (el instanceof HTMLImageElement ? sourceSrc(el) : (originals.get(el) ?? renderedText(el))).slice(0, 300),
+        };
+
   const setProperty = (el: HTMLElement, prop: Property, input: string, target: string): string | null => {
+    const source = propertySource(el, prop);
+    if (!source) return "not_available";
     const value = prop === "alt" ? collapseText(input) : input.trim();
     if (prop === "href" && !isSafeRichHref(value)) return "link_unsafe";
     const before = el.getAttribute(prop);
@@ -1771,12 +1783,9 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
         editId,
         target,
         prop,
-        loc: propertyLoc(el, prop)!.slice(0, 500),
-        pathname: window.location.pathname,
-        tag: el.localName,
+        ...source,
         oldValue: old.slice(0, 2000),
         newValue: value,
-        near: (el instanceof HTMLImageElement ? sourceSrc(el) : (originals.get(el) ?? renderedText(el))).slice(0, 300),
       }),
     );
     return null;
@@ -1851,6 +1860,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       },
       setText,
       propertyLock,
+      propertySource,
       setProperty,
       format: (command, value) => {
         const error = richCommand(command, value);
