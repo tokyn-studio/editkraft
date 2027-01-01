@@ -1,11 +1,18 @@
 import type {
+  EkGitActionMessage,
+  EkGitCanvasMessage,
+  EkGitCanvasOutlineStyle,
+  EkGitFormatMessage,
+  EkGitGetOutlineMessage,
   EkGitGetScrollMessage,
   EkGitHelloMessage,
   EkGitImageSetMessage,
   EkGitListToolsMessage,
   EkGitMarkUnresolvableMessage,
   EkGitRevertMessage,
+  EkGitSelectMessage,
   EkGitSetScrollMessage,
+  EkGitSetTextMessage,
   EkGitStructureMessage,
   EkMessage,
 } from "@editkraft/schema";
@@ -28,7 +35,13 @@ export type GitStudioMessage =
   | EkGitGetScrollMessage
   | EkGitSetScrollMessage
   | EkGitStructureMessage
-  | EkGitListToolsMessage;
+  | EkGitListToolsMessage
+  | EkGitCanvasMessage
+  | EkGitSelectMessage
+  | EkGitActionMessage
+  | EkGitFormatMessage
+  | EkGitSetTextMessage
+  | EkGitGetOutlineMessage;
 
 /** Site → Studio. */
 export type GitSiteMessage = Extract<
@@ -44,7 +57,10 @@ export type GitSiteMessage = Extract<
       | "ek:git-key"
       | "ek:git-list-op"
       | "ek:git-lists"
-      | "ek:git-section-op";
+      | "ek:git-section-op"
+      | "ek:git-selection"
+      | "ek:git-geometry"
+      | "ek:git-outline";
   }
 >;
 
@@ -76,6 +92,40 @@ function parseListTools(data: unknown): ListTools | null {
     parsed.push(own);
   }
   return { id, add, items: parsed };
+}
+
+const MAX_TEXT = 10_000;
+const MAX_VALUE = 2000;
+const OUTLINE_STATES = ["hover", "selected", "editing", "locked", "reveal"] as const;
+const ACTIONS: readonly unknown[] = [
+  "edit", "done", "cancel", "hold", "resume", "replace", "open",
+  "up", "down", "duplicate", "remove", "add", "hide", "show",
+] satisfies EkGitActionMessage["action"][];
+const COMMANDS: readonly unknown[] = ["bold", "italic", "link", "list", "clear"] satisfies EkGitFormatMessage["command"][];
+
+const isRecord = (data: unknown): data is Record<string, unknown> =>
+  typeof data === "object" && data !== null && !Array.isArray(data);
+const isId = (id: unknown): id is string => typeof id === "string" && id.length >= 1 && id.length <= MAX_LIST_ID_LENGTH;
+const isText = (text: unknown, max: number): text is string => typeof text === "string" && text.length <= max;
+const isInt = (value: unknown, min: number, max: number): value is number =>
+  Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
+/** Optionales Feld: fehlt es, fehlt es auch im Ergebnis (wie bei Zod). */
+const pick = <K extends string>(data: Record<string, unknown>, key: K) => (key in data ? { [key]: data[key] } : {});
+
+/** Landet als CSS in der Seite – deshalb nur `#rrggbb`, kleine ganze Zahlen und drei Wörter. */
+function parseOutline(data: unknown): EkGitCanvasMessage["outline"] | null {
+  if (!isRecord(data)) return null;
+  const parsed: Partial<Record<(typeof OUTLINE_STATES)[number], EkGitCanvasOutlineStyle>> = {};
+  for (const state of OUTLINE_STATES) {
+    const look = data[state];
+    if (look === undefined) continue;
+    if (!isRecord(look)) return null;
+    const { color, width, offset, style } = look;
+    if (typeof color !== "string" || !/^#[0-9a-f]{6}$/i.test(color) || !isInt(width, 1, 4) || !isInt(offset, -8, 8)) return null;
+    if (style !== "solid" && style !== "dashed" && style !== "dotted") return null;
+    parsed[state] = { color, width, offset, style };
+  }
+  return parsed;
 }
 
 const envelope = { channel: GIT_PROTOCOL_CHANNEL, v: GIT_PROTOCOL_VERSION } as const;
@@ -132,6 +182,37 @@ export function parseGitStudioMessage(data: unknown): GitStudioMessage | null {
       }
       return { ...envelope, type: "ek:git-list-tools", lists };
     }
+    case "ek:git-canvas": {
+      const { enabled, editOn, reveal } = data;
+      if (typeof enabled !== "boolean") return null;
+      if (editOn !== undefined && editOn !== "click" && editOn !== "second") return null;
+      if (reveal !== undefined && typeof reveal !== "boolean") return null;
+      const outline = data.outline === undefined ? undefined : parseOutline(data.outline);
+      if (outline === null) return null;
+      return {
+        ...envelope,
+        type: "ek:git-canvas",
+        enabled,
+        ...pick(data, "editOn"),
+        ...pick(data, "reveal"),
+        ...(outline ? { outline } : {}),
+      } as EkGitCanvasMessage;
+    }
+    case "ek:git-select":
+      if (data.id !== null && !isId(data.id)) return null;
+      if (data.scroll !== undefined && typeof data.scroll !== "boolean") return null;
+      return { ...envelope, type: "ek:git-select", id: data.id, ...pick(data, "scroll") };
+    case "ek:git-action":
+      if (!isId(data.id) || !ACTIONS.includes(data.action)) return null;
+      return { ...envelope, type: "ek:git-action", id: data.id, action: data.action as EkGitActionMessage["action"] };
+    case "ek:git-format":
+      if (!COMMANDS.includes(data.command) || (data.value !== undefined && !isText(data.value, MAX_VALUE))) return null;
+      return { ...envelope, type: "ek:git-format", command: data.command as EkGitFormatMessage["command"], ...pick(data, "value") };
+    case "ek:git-set-text":
+      if (!isId(data.id) || !isText(data.text, MAX_TEXT)) return null;
+      return { ...envelope, type: "ek:git-set-text", id: data.id, text: data.text };
+    case "ek:git-get-outline":
+      return { ...envelope, type: "ek:git-get-outline" };
     default:
       return null;
   }
