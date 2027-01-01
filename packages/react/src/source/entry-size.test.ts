@@ -96,7 +96,9 @@ describe.each([
     // 18 → 18,5 KB: Auskunft des Studios, welche Listen-Werkzeuge erlaubt sind.
     // 18,5 → 19 KB: Hinweis bei gleich aussehenden Einträgen. Lädt nur im Studio-iframe, nie bei Besuchern;
     // dort gilt weiter ENTRY_BUDGET_GZIP.
-    expect(result.dynamicGzip).toBeLessThan(19 * 1024);
+    // 19 → 25 KB: Auswahl-Modell (`ek:git-canvas`). Die Oberfläche in der Seite (Pill, Leisten) muss für ältere
+    // Studios daneben bestehen bleiben; entfällt sie einmal, sinkt das Budget wieder.
+    expect(result.dynamicGzip).toBeLessThan(25 * 1024);
   });
 });
 

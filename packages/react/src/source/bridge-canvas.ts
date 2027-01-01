@@ -1,0 +1,647 @@
+import type {
+  EkGitActionMessage,
+  EkGitCanvasMessage,
+  EkGitCanvasNode,
+  EkGitCanvasRect,
+  EkGitFormatMessage,
+  EkGitOutlineMessage,
+  EkGitSelectionMessage,
+  EkGitSelectMessage,
+  EkGitSetTextMessage,
+} from "@editkraft/schema";
+import { CANVAS_ATTR, REVEAL_ATTR, type Structure } from "./bridge-structure";
+import { createGitMessage, type GitSiteMessage } from "./git-protocol";
+
+/**
+ * Auswahl-Modell der Preview-Bridge (`ek:git-canvas`): das STUDIO zeichnet alle
+ * Werkzeuge, die Seite nur Umrandungen. Diese Datei sagt dem Studio, was unter dem
+ * Zeiger liegt, was ausgewählt ist, was damit geht – oder warum nicht – und wo es
+ * liegt. Bearbeitet wird weiter im Kern (`bridge-core.tsx`) bzw. in
+ * `bridge-structure.ts`; hier steht keine eigene Änderungs-Logik.
+ *
+ * Umrandungen als CSS `outline` am Element: sie bewegen sich beim Scrollen ohne
+ * Verzug mit. Ein Overlay im Studio hinge 44–60 px hinterher – dessen Werkzeuge
+ * blenden sich deshalb während `moving` aus.
+ *
+ * Teil des nachgeladenen Kerns, nie im statischen Bundle der Kundenseite.
+ */
+
+const SETTLE_MS = 120;
+const MEASURE_MS = 100;
+const REFRESH_MS = 150;
+const MAX_LABEL = 80;
+const MAX_TEXT = 10_000;
+const MAX_URL = 2000;
+const MAX_ANCESTORS = 12;
+const MAX_SECTIONS = 100;
+const MAX_HEADINGS = 200;
+const MAX_ELEMENTS = 500;
+const NON_SECTION = /^(SCRIPT|STYLE|TEMPLATE|LINK|META|NOSCRIPT)$/;
+const FIELD = "input,textarea,select,[contenteditable]";
+
+type Point = { x: number; y: number };
+type StructureKind = "item" | "section";
+/** `text`, `rich`, `image`: das kleinste Auswählbare. */
+export type Leaf = { el: HTMLElement; kind: "text" | "rich" | "image"; locked: string | null };
+type Found = { el: HTMLElement; kind: Leaf["kind"] | StructureKind; locked: string | null };
+type Format = NonNullable<EkGitSelectionMessage["format"]>;
+/** Laufende Sitzung. `format` nur bei formatiertem Text. */
+export type Session = { el: HTMLElement; list: boolean; format: Format | null };
+
+export interface CanvasContext {
+  post(message: GitSiteMessage): void;
+  leaf(target: Element): Leaf | null;
+  session(): Session | null;
+  begin(leaf: Leaf, point?: Point): void;
+  finish(commit: boolean): void;
+  /** Liefert einen Code, wenn nichts geändert wurde. */
+  setText(el: HTMLElement, text: string): string | null;
+  format(command: EkGitFormatMessage["command"], value?: string): string | null;
+  structure(): Structure | null;
+  text(el: Node): string;
+  src(img: HTMLImageElement): string;
+  interactive: string;
+  uiAttr: string;
+  locAttr: string;
+  editingAttr: string;
+}
+
+export interface Canvas {
+  readonly on: boolean;
+  /** Fokusverlust beendet die Sitzung gerade nicht (`hold`). */
+  readonly held: boolean;
+  configure(message: EkGitCanvasMessage): void;
+  select(message: EkGitSelectMessage): void;
+  action(message: EkGitActionMessage): void;
+  format(message: EkGitFormatMessage): void;
+  setText(message: EkGitSetTextMessage): void;
+  outline(): void;
+  over(target: EventTarget | null): void;
+  click(event: MouseEvent): void;
+  /** true = Taste verbraucht, nicht ans Studio weiterreichen. */
+  key(event: KeyboardEvent): boolean;
+  idOf(el: HTMLElement): string;
+  /** Nach jeder Änderung (Sitzung, Struktur, Revert): Stand neu melden. */
+  changed(message?: string): void;
+  /** Struktur der Seite hat sich geändert: Gliederung bald neu melden. */
+  refresh(): void;
+  /** Navigation: Auswahl aufheben. */
+  reset(): void;
+  destroy(): void;
+}
+
+const clip = (text: string, max: number) => text.slice(0, max);
+
+function rectOf(el: Element): EkGitCanvasRect {
+  const { left, top, width, height } = el.getBoundingClientRect();
+  return { x: left, y: top, w: width, h: height };
+}
+
+export function createCanvas(ctx: CanvasContext): Canvas {
+  const ids = new WeakMap<HTMLElement, string>();
+  const byId = new Map<string, HTMLElement>();
+  let count = 0;
+  let on = false;
+  let editOn: "click" | "second" = "second";
+  let reveal = false;
+  let style: HTMLStyleElement | null = null;
+  let hover: Found | null = null;
+  let selected: Found | null = null;
+  let held = false;
+  let composing = false;
+  let touch = false;
+  /** Eigener Klick (`open`) – läuft unverändert durch die Seite. */
+  let opening = false;
+  let lastSelection = "";
+  let lastGeometry = "";
+  let measuredAt = 0;
+  let moving = false;
+  let frame: number | null = null;
+  let settleTimer: ReturnType<typeof setTimeout> | null = null;
+  let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let inputTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const idOf = (el: HTMLElement): string => {
+    let id = ids.get(el);
+    if (!id) {
+      id = `n${++count}`;
+      ids.set(el, id);
+      byId.set(id, el);
+    }
+    return id;
+  };
+
+  // --- Was ist das? ------------------------------------------------------------
+
+  /** Ohne Annotation der Sektionen zählen die Kinder von `<main>`, sonst die äußersten `<section>`. */
+  const sectionRoot = () =>
+    document.querySelector("[data-ek-section-list]") ? "list" : document.querySelector("main") ? "main" : "tag";
+  const isSection = (el: HTMLElement, root = sectionRoot()): boolean => {
+    const parent = el.parentElement;
+    if (!parent || NON_SECTION.test(el.tagName) || el.hasAttribute(ctx.uiAttr)) return false;
+    if (root === "list") return parent.hasAttribute("data-ek-section-list");
+    if (root === "main") return parent.localName === "main";
+    return el.localName === "section" && !parent.closest("section");
+  };
+  const structureKind = (el: HTMLElement, root?: string): StructureKind | null =>
+    el.hasAttribute("data-ek-item") && el.hasAttribute("data-ek-list")
+      ? "item"
+      : isSection(el, root as ReturnType<typeof sectionRoot>)
+        ? "section"
+        : null;
+
+  /** Listeneinträge und Sektionen um `el` herum, innerster zuerst. */
+  const around = (el: Element | null): { el: HTMLElement; kind: StructureKind }[] => {
+    const found: { el: HTMLElement; kind: StructureKind }[] = [];
+    const root = sectionRoot();
+    for (let at = el; at; at = at.parentElement) {
+      if (!(at instanceof HTMLElement)) continue;
+      const kind = structureKind(at, root);
+      if (kind) found.push({ el: at, kind });
+    }
+    return found;
+  };
+
+  const describe = (el: HTMLElement, kind: StructureKind): { tools: string[]; locked: string | null } =>
+    ctx.structure()?.describe(el, kind) ?? { tools: [], locked: "not_enabled" };
+
+  const find = (target: Element): Found | null => {
+    const leaf = ctx.leaf(target);
+    if (leaf) return leaf;
+    const outer = around(target)[0];
+    return outer ? { ...outer, locked: describe(outer.el, outer.kind).locked } : null;
+  };
+
+  /** Dieselbe Frage für ein bekanntes Element (Auswahl per id, Stand nach einer Änderung). */
+  const refind = (el: HTMLElement): Found | null => {
+    if (!el.isConnected || el.closest("[data-ek-git-removed]")) return null;
+    const leaf = ctx.leaf(el);
+    if (leaf?.el === el) return leaf;
+    const kind = structureKind(el);
+    return kind && { el, kind, locked: describe(el, kind).locked };
+  };
+
+  const label = (el: HTMLElement, kind: string): string => {
+    if (el instanceof HTMLImageElement) {
+      const src = ctx.src(el);
+      return clip(el.alt || (/^(data|blob):/i.test(src) ? "" : (src.split(/[?#]/)[0]!.split("/").pop() ?? "")), MAX_LABEL);
+    }
+    if (kind !== "item" && kind !== "section") return clip(ctx.text(el), MAX_LABEL);
+    const heading = el.querySelector("h1,h2,h3,h4,h5,h6");
+    const name = (heading && ctx.text(heading)) || el.getAttribute("aria-label") || (kind === "section" ? el.id : "");
+    if (name || kind === "section") return clip(name, MAX_LABEL);
+    return clip(ctx.text(el.querySelector(`[${ctx.locAttr}]`) ?? el), MAX_LABEL);
+  };
+
+  /** Link/Button, den ein Klick auf das Element auslösen würde. */
+  const control = (el: Element) => el.closest<HTMLElement>(ctx.interactive);
+
+  const toolsOf = ({ el, kind, locked }: Found, session: Session | null): string[] => {
+    if (kind === "item" || kind === "section") return describe(el, kind).tools;
+    if (session?.el === el) {
+      const format = ["bold", "italic", "link", ...(session.list ? ["list"] : []), "clear"];
+      return ["done", "cancel", "hold", ...(session.format ? format : ["set_text"])];
+    }
+    const open = control(el) ? ["open"] : [];
+    if (locked) return open;
+    return [...(kind === "image" ? ["replace"] : kind === "rich" ? ["edit"] : ["edit", "set_text"]), ...open];
+  };
+
+  const node = (found: Found, full: boolean): EkGitCanvasNode => {
+    const { el, kind, locked } = found;
+    const leaf = kind !== "item" && kind !== "section";
+    const link = leaf ? el.closest("a[href]") : null;
+    const text = full && leaf && kind !== "image" ? ctx.text(el) : null;
+    const src = el instanceof HTMLImageElement ? ctx.src(el) : "";
+    return {
+      id: idOf(el),
+      kind,
+      tag: clip(el.localName, 40),
+      label: label(el, kind),
+      rect: rectOf(el),
+      ancestors: around(el.parentElement)
+        .slice(0, MAX_ANCESTORS)
+        .map((outer) => ({ id: idOf(outer.el), kind: outer.kind, label: label(outer.el, outer.kind) })),
+      tools: toolsOf(found, ctx.session()),
+      locked,
+      ...(text !== null && text.length <= MAX_TEXT ? { text } : {}),
+      // Ziel und Alt-Text ändert noch keine Bridge: erst muss das Studio sie im Quelltext auflösen können.
+      ...(link ? { link: { href: clip(link.getAttribute("href")!, MAX_URL), locked: "not_supported" } } : {}),
+      ...(el instanceof HTMLImageElement
+        ? {
+            image: {
+              src: /^(data|blob):/i.test(src) ? "" : clip(src, MAX_URL),
+              alt: clip(el.getAttribute("alt") ?? "", MAX_URL),
+              altLocked: "not_supported",
+            },
+          }
+        : {}),
+    };
+  };
+
+  // --- Melden --------------------------------------------------------------------
+
+  const paint = () => {
+    const session = ctx.session();
+    const looks = new Map<Element, string>();
+    if (hover) looks.set(hover.el, hover.locked ? "locked" : "hover");
+    if (selected) looks.set(selected.el, session?.el === selected.el ? "editing" : "selected");
+    document.querySelectorAll(`[${CANVAS_ATTR}]`).forEach((el) => {
+      if (!looks.has(el)) el.removeAttribute(CANVAS_ATTR);
+    });
+    for (const [el, look] of looks) if (el.getAttribute(CANVAS_ATTR) !== look) el.setAttribute(CANVAS_ATTR, look);
+  };
+
+  const push = (message?: string) => {
+    if (!on) return;
+    hover = hover && refind(hover.el);
+    selected = selected && refind(selected.el);
+    const session = ctx.session();
+    if (!session) held = false;
+    paint();
+    const editing = session !== null && session.el === selected?.el;
+    const next = createGitMessage("ek:git-selection", {
+      // Liegt der Zeiger auf der Auswahl, genügt diese.
+      hover: hover && hover.el !== selected?.el ? node(hover, false) : null,
+      selected: selected && node(selected, true),
+      editing,
+      held,
+      ...(editing && session.format ? { format: session.format } : {}),
+      ...(message ? { message } : {}),
+    });
+    const json = JSON.stringify(next);
+    // Ein Hinweis gilt dem letzten Befehl – auch derselbe noch einmal.
+    if (json !== lastSelection || message) ctx.post(next);
+    lastSelection = json;
+    lastGeometry = JSON.stringify([next.hover?.rect ?? null, next.selected?.rect ?? null]);
+    watch();
+  };
+
+  const sendGeometry = (force: boolean) => {
+    const rects = {
+      hover: hover && hover.el !== selected?.el ? rectOf(hover.el) : null,
+      selected: selected && rectOf(selected.el),
+    };
+    const json = JSON.stringify([rects.hover, rects.selected]);
+    if (!force && json === lastGeometry) return;
+    lastGeometry = json;
+    ctx.post(
+      createGitMessage("ek:git-geometry", { moving, viewport: { w: window.innerWidth, h: window.innerHeight }, ...rects }),
+    );
+  };
+
+  /** Solange etwas markiert ist: Verschiebungen ohne Scroll-Ereignis bemerken (Bild geladen, Akkordeon, Animation). */
+  const watch = () => {
+    if (frame !== null || (!hover && !selected)) return;
+    frame = requestAnimationFrame((now) => {
+      frame = null;
+      if (!on) return;
+      if ((hover && !hover.el.isConnected) || (selected && !selected.el.isConnected)) push();
+      else if (!moving && now - measuredAt >= MEASURE_MS) {
+        measuredAt = now;
+        sendGeometry(false);
+      }
+      watch();
+    });
+  };
+
+  const onMove = () => {
+    if (!hover && !selected) return;
+    if (!moving) {
+      moving = true;
+      sendGeometry(true);
+    }
+    if (settleTimer) clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => {
+      moving = false;
+      sendGeometry(true);
+    }, SETTLE_MS);
+  };
+
+  const pick = (found: Found | null, message?: string) => {
+    selected = found;
+    push(message);
+  };
+
+  // --- Gliederung ----------------------------------------------------------------
+
+  const shown = (el: Element): boolean => {
+    try {
+      return el.checkVisibility?.() ?? true;
+    } catch {
+      return true;
+    }
+  };
+
+  const all = (selector: string): HTMLElement[] =>
+    Array.from(document.querySelectorAll<HTMLElement>(selector)).filter(
+      (el) => el instanceof HTMLElement && !el.closest(`[${ctx.uiAttr}],[data-ek-git-removed]`),
+    );
+
+  const outline = () => {
+    if (!on) return;
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = null;
+    // Knoten, die die Seite ersetzt hat, nicht festhalten.
+    for (const [id, el] of byId) if (!el.isConnected) byId.delete(id);
+    const root = sectionRoot();
+    const sections = all(root === "list" ? "[data-ek-section-list]>*" : root === "main" ? "main>*" : "section").filter((el) =>
+      isSection(el, root),
+    );
+    const headings = all("h1,h2,h3,h4,h5,h6").filter((el) => shown(el) && ctx.text(el) !== "");
+    const leaves: Leaf[] = [];
+    for (const el of all(`[${ctx.locAttr}],img`)) {
+      const leaf = ctx.leaf(el);
+      if (leaf?.el === el && shown(el)) leaves.push(leaf);
+    }
+    const sectionId = (el: Element) => {
+      const section = around(el).find((outer) => outer.kind === "section");
+      return section ? idOf(section.el) : null;
+    };
+    const editable = new Set<Element>(reveal ? leaves.filter((leaf) => !leaf.locked).map((leaf) => leaf.el) : []);
+    document.querySelectorAll(`[${REVEAL_ATTR}]`).forEach((el) => {
+      if (!editable.has(el)) el.removeAttribute(REVEAL_ATTR);
+    });
+    editable.forEach((el) => el.setAttribute(REVEAL_ATTR, ""));
+    const message: Omit<EkGitOutlineMessage, "channel" | "v" | "type"> = {
+      pathname: clip(window.location.pathname, MAX_URL),
+      sections: sections.slice(0, MAX_SECTIONS).map((el) => {
+        const { tools, locked } = describe(el, "section");
+        return {
+          id: idOf(el),
+          tag: clip(el.localName, 40),
+          label: label(el, "section"),
+          hidden: ctx.structure()?.hidden(el) ?? el.hidden,
+          tools,
+          locked: locked === "not_enabled" && !el.parentElement?.hasAttribute("data-ek-section-list") ? "managed_by_developer" : locked,
+        };
+      }),
+      headings: headings.slice(0, MAX_HEADINGS).map((el) => ({
+        id: idOf(el),
+        level: Number(el.localName[1]),
+        text: clip(ctx.text(el), MAX_LABEL),
+        section: sectionId(el),
+      })),
+      elements: leaves.slice(0, MAX_ELEMENTS).map(({ el, kind, locked }) => ({
+        id: idOf(el),
+        kind,
+        label: label(el, kind),
+        section: sectionId(el),
+        locked,
+      })),
+      truncated: sections.length > MAX_SECTIONS || headings.length > MAX_HEADINGS || leaves.length > MAX_ELEMENTS,
+    };
+    ctx.post(createGitMessage("ek:git-outline", message));
+  };
+
+  // --- Ereignisse der Seite --------------------------------------------------------
+
+  const onPointerDown = (event: Event) => {
+    touch = (event as PointerEvent).pointerType === "touch";
+  };
+  const onLeave = (event: Event) => {
+    if (event.target !== document.documentElement || !hover) return;
+    hover = null;
+    push();
+  };
+  const onComposition = (event: Event) => {
+    composing = event.type === "compositionstart";
+  };
+  const onInput = () => {
+    if (!inputTimer && ctx.session()) {
+      inputTimer = setTimeout(() => {
+        inputTimer = null;
+        push();
+      }, MEASURE_MS);
+    }
+  };
+  const onSelectionChange = () => {
+    if (ctx.session()?.format) push();
+  };
+
+  const listen = (add: boolean) => {
+    const toggle = (target: EventTarget, type: string, listener: (event: Event) => void) =>
+      add ? target.addEventListener(type, listener, true) : target.removeEventListener(type, listener, true);
+    toggle(document, "pointerdown", onPointerDown);
+    toggle(document, "mouseleave", onLeave);
+    toggle(document, "compositionstart", onComposition);
+    toggle(document, "compositionend", onComposition);
+    toggle(document, "input", onInput);
+    toggle(document, "selectionchange", onSelectionChange);
+    toggle(window, "scroll", onMove);
+    toggle(window, "resize", onMove);
+  };
+
+  const stop = () => {
+    on = false;
+    held = false;
+    hover = null;
+    selected = null;
+    moving = false;
+    composing = false;
+    listen(false);
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    for (const timer of [settleTimer, refreshTimer, inputTimer]) if (timer) clearTimeout(timer);
+    settleTimer = refreshTimer = inputTimer = null;
+    style?.remove();
+    style = null;
+    for (const name of [CANVAS_ATTR, REVEAL_ATTR]) {
+      document.querySelectorAll(`[${name}]`).forEach((el) => el.removeAttribute(name));
+    }
+  };
+
+  const byKnownId = (id: string): Found | null => {
+    const el = byId.get(id);
+    return el ? refind(el) : null;
+  };
+
+  const focusSession = () => {
+    held = false;
+    // Der Fokus liegt im Studio: erst das Fenster, dann das Element – Auswahl und Undo bleiben erhalten.
+    window.focus();
+    const host = document.querySelector<HTMLElement>(`[${ctx.editingAttr}]`);
+    host?.focus({ preventScroll: true });
+  };
+
+  return {
+    get on() {
+      return on;
+    },
+    get held() {
+      return held;
+    },
+    configure(message) {
+      if (!message.enabled) {
+        if (!on) return;
+        stop();
+        lastSelection = "";
+        ctx.post(createGitMessage("ek:git-selection", { hover: null, selected: null, editing: false, held: false }));
+        return;
+      }
+      editOn = message.editOn ?? "second";
+      reveal = message.reveal ?? false;
+      if (!on) {
+        on = true;
+        listen(true);
+        style = document.createElement("style");
+        style.setAttribute(ctx.uiAttr, "");
+        document.head.appendChild(style);
+      }
+      const look = (name: keyof NonNullable<EkGitCanvasMessage["outline"]>, width: number, line: string, color = "#2563eb", offset = 2) => {
+        const own = message.outline?.[name];
+        const css = own ?? { width, style: line, color, offset };
+        return `{outline:${css.width}px ${css.style} ${css.color}!important;outline-offset:${css.offset}px!important}`;
+      };
+      style!.textContent =
+        // Bei Icon + Text ist nur ein innerer Wrapper editierbar – umrandet wird das ganze Element.
+        `[${ctx.editingAttr}]{outline:none!important;cursor:text!important}` +
+        `[${REVEAL_ATTR}]${look("reveal", 1, "dashed")}` +
+        `[${CANVAS_ATTR}="hover"]${look("hover", 1, "solid")}` +
+        `[${CANVAS_ATTR}="locked"]${look("locked", 1, "dashed", "#6b7280")}` +
+        `[${CANVAS_ATTR}="selected"]${look("selected", 2, "solid")}` +
+        `[${CANVAS_ATTR}="editing"]${look("editing", 2, "solid")}`;
+      push();
+      outline();
+    },
+    select({ id, scroll }) {
+      if (!on) return;
+      const found = id === null ? null : byKnownId(id);
+      const session = ctx.session();
+      if (session && session.el !== found?.el) ctx.finish(true);
+      pick(found, id !== null && !found ? "gone" : undefined);
+      if (found && scroll) {
+        let smooth = false;
+        try {
+          smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        } catch {
+          // ohne matchMedia springt die Ansicht
+        }
+        found.el.scrollIntoView({ block: found.kind === "section" ? "start" : "center", behavior: smooth ? "smooth" : "auto" });
+      }
+    },
+    action({ id, action }) {
+      if (!on) return;
+      const found = byKnownId(id);
+      if (!found) return push("gone");
+      const session = ctx.session();
+      const { el, kind } = found;
+      if (action === "resume") {
+        if (session?.el === el) focusSession();
+        return push();
+      }
+      // Nur, was gerade angeboten wird: der Stand kann sich seit dem Klick im Studio geändert haben.
+      if (!toolsOf(found, session).includes(action)) return push("not_available");
+      if (session && session.el !== el) ctx.finish(true);
+      if (action === "done" || action === "cancel") return ctx.finish(action === "done");
+      if (action === "hold") {
+        held = true;
+        return push();
+      }
+      selected = found;
+      if (action === "edit") window.focus();
+      if (action === "edit" || action === "replace") {
+        ctx.begin(found as Leaf);
+        return push();
+      }
+      if (action === "open") {
+        opening = true;
+        try {
+          control(el)?.click();
+        } finally {
+          opening = false;
+        }
+        return push();
+      }
+      const next = ctx.structure()?.run(el, kind as StructureKind, action) ?? null;
+      pick(next && refind(next));
+      outline();
+    },
+    format({ command, value }) {
+      if (!on || !ctx.session()?.format) return;
+      if (composing) return push("composing");
+      focusSession();
+      push(ctx.format(command, value) ?? undefined);
+    },
+    setText({ id, text }) {
+      if (!on) return;
+      const found = byKnownId(id);
+      if (!found) return push("gone");
+      if (!toolsOf(found, ctx.session()).includes("set_text")) return push("not_available");
+      if (composing) return push("composing");
+      if (ctx.session()?.el === found.el) focusSession();
+      push(ctx.setText(found.el, text) ?? undefined);
+    },
+    outline,
+    over(target) {
+      // Nach einer Berührung schickt der Browser ein nachgeahmtes mouseover – das ist kein Hover.
+      if (touch || ctx.session() || !(target instanceof Element)) return;
+      const next = target.closest(`[${ctx.uiAttr}]`) ? null : find(target);
+      if (next?.el === hover?.el) return;
+      hover = next;
+      push();
+    },
+    click(event) {
+      const target = event.target;
+      if (opening || !(target instanceof Element) || target.closest(`[${ctx.uiAttr}]`)) return;
+      const swallow = () => {
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      const session = ctx.session();
+      if (session) {
+        // Ins editierte Element (z. B. ein <a>): Cursor setzen, nicht navigieren.
+        if (session.el.contains(target)) return swallow();
+        ctx.finish(true);
+      }
+      const leaf = ctx.leaf(target);
+      const active = control(target) ?? target.closest(FIELD);
+      // Menü, Akkordeon, Formular: funktioniert weiter; ein gesperrter Text darin nennt zusätzlich seinen Grund.
+      if (active && (!leaf || leaf.locked)) {
+        if (leaf) pick(leaf);
+        return;
+      }
+      swallow();
+      hover = null;
+      const found = leaf ?? find(target);
+      const again = selected !== null && selected.el === found?.el;
+      pick(found);
+      if (leaf && !leaf.locked && (again || event.altKey || (editOn === "click" && leaf.kind !== "image"))) {
+        ctx.begin(leaf, { x: event.clientX, y: event.clientY });
+        push();
+      }
+    },
+    key(event) {
+      if (ctx.session() || !selected) return false;
+      const target = event.target;
+      if (target instanceof Element && target.matches(FIELD)) return false;
+      if (event.key === "Escape") {
+        pick(null);
+        return true;
+      }
+      if (event.key !== "Enter" && event.key !== "F2") return false;
+      if (selected.kind === "item" || selected.kind === "section" || selected.locked) return false;
+      // Enter auf einem anderen fokussierten Link gehört der Seite.
+      const own = target === document.body || target === document.documentElement || (target instanceof Node && (selected.el.contains(target) || target.contains(selected.el)));
+      if (!own) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      ctx.begin(selected as Leaf);
+      push();
+      return true;
+    },
+    idOf,
+    changed: push,
+    refresh() {
+      if (!on) return;
+      push();
+      if (!refreshTimer) refreshTimer = setTimeout(outline, REFRESH_MS);
+    },
+    reset() {
+      if (!on) return;
+      hover = null;
+      pick(null);
+    },
+    destroy: stop,
+  };
+}

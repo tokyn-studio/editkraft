@@ -103,7 +103,7 @@ describe("EditkraftSourceBridge (routerunabhängig, @editkraft/react/source/clie
     render(<Page />);
     fromStudio(createMessage("ek:git-hello", {}));
     expect(sent("ek:git-ready")).toEqual([
-      createMessage("ek:git-ready", { pathname: START, annotated: 2 }),
+      createMessage("ek:git-ready", { pathname: START, annotated: 2, features: ["canvas"] }),
     ]);
 
     await navigate(() => window.history.pushState(null, "", "/about"));

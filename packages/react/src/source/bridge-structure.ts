@@ -34,6 +34,9 @@ const REMOVED_ATTR = "data-ek-git-removed";
 const GHOST_ATTR = "data-ek-git-ghost";
 const TARGET_ATTR = "data-ek-git-target";
 const FLASH_ATTR = "data-ek-git-flash";
+/** Umrandungen des Auswahl-Modells (`bridge-canvas.ts`) – hier nur, damit Klone sie nicht erben. */
+export const CANVAS_ATTR = "data-ek-git-canvas";
+export const REVEAL_ATTR = "data-ek-git-reveal";
 const TOP_Z = "2147483647";
 const ACCENT = "#2563eb";
 const HIDE_DELAY_MS = 400;
@@ -75,8 +78,13 @@ export interface StructureContext {
   isSimpleText(el: HTMLElement): boolean;
   /** `src`, wie es am ehesten im Quelltext steht. */
   sourceSrc(img: HTMLImageElement): string;
-  notice(el: HTMLElement, text: string): void;
+  /** `code` = derselbe Hinweis für ein Studio, das ihn selbst formuliert (`ek:git-selection.message`). */
+  notice(el: HTMLElement, text: string, code: string): void;
   raise(): void;
+  /** Das Studio zeichnet die Werkzeuge (`ek:git-canvas`): keine Leisten in der Seite. */
+  quiet(): boolean;
+  /** Werkzeuge oder Aufbau der Seite haben sich geändert. */
+  changed(): void;
 }
 
 export interface Structure {
@@ -100,6 +108,11 @@ export interface Structure {
   isPreview(target: Element): boolean;
   /** Ausgeblendete Sektionen suchen und im Editor blass anzeigen (nach Laden/Navigation). */
   scan(): void;
+  /** Was mit dem Eintrag bzw. der Sektion geht – oder ein Code, warum nichts (`EK_GIT_LOCK_CODES`). */
+  describe(el: HTMLElement, kind: "item" | "section"): { tools: string[]; locked: string | null };
+  /** Führt ein Werkzeug aus `describe` aus. Liefert das Element, das danach ausgewählt sein soll. */
+  run(el: HTMLElement, kind: "item" | "section", action: string): HTMLElement | null;
+  hidden(el: HTMLElement): boolean;
   hide(): void;
   reposition(): void;
   destroy(): void;
@@ -483,6 +496,8 @@ export function createStructure(ctx: StructureContext): Structure {
     const to = [clone, ...Array.from(clone.querySelectorAll<HTMLElement>("*"))];
     to.forEach((node, index) => {
       node.removeAttribute("id");
+      node.removeAttribute(CANVAS_ATTR);
+      node.removeAttribute(REVEAL_ATTR);
       const origin = from[index];
       if (!origin || !node.hasAttribute(LOC_ATTR)) return;
       if (fresh) {
@@ -550,7 +565,8 @@ export function createStructure(ctx: StructureContext): Structure {
     if (ordered.some((node, index) => container.childNodes[index] !== node)) container.append(...ordered);
     forget(container);
     hideBars();
-    ctx.notice(container, "The page changed, so your rearranging here is no longer shown");
+    ctx.notice(container, "The page changed, so your rearranging here is no longer shown", "page_changed");
+    ctx.changed();
   };
 
   const flash = (el: HTMLElement) => {
@@ -619,7 +635,7 @@ export function createStructure(ctx: StructureContext): Structure {
     flash(el);
   };
 
-  const duplicateItem = (el: HTMLElement) => {
+  const duplicateItem = (el: HTMLElement): HTMLElement | void => {
     const items = listItems(el);
     const index = items.indexOf(el);
     const parent = el.parentElement;
@@ -629,6 +645,7 @@ export function createStructure(ctx: StructureContext): Structure {
     parent.insertBefore(clone, el.nextSibling);
     sendListOp(el, "duplicate", index, items.length, { el: clone, undo: () => clone.remove() });
     flash(clone);
+    return clone;
   };
 
   const removeItem = (el: HTMLElement) => {
@@ -636,7 +653,7 @@ export function createStructure(ctx: StructureContext): Structure {
     const index = items.indexOf(el);
     if (index < 0) return;
     if (items.length <= 1) {
-      ctx.notice(el, "A list needs at least one item");
+      ctx.notice(el, "A list needs at least one item", "last_item");
       return;
     }
     remember(el.parentElement!);
@@ -646,7 +663,7 @@ export function createStructure(ctx: StructureContext): Structure {
     hideBars();
   };
 
-  const addItem = (el: HTMLElement) => {
+  const addItem = (el: HTMLElement): HTMLElement | void => {
     const items = listItems(el);
     const template = items[items.length - 1];
     const parent = template?.parentElement;
@@ -657,6 +674,7 @@ export function createStructure(ctx: StructureContext): Structure {
     sendListOp(template, "add", items.length - 1, items.length, { el: clone, undo: () => clone.remove() });
     showItem(clone);
     flash(clone);
+    return clone;
   };
 
   // --- Sektions-Operationen -------------------------------------------------------
@@ -773,6 +791,7 @@ export function createStructure(ctx: StructureContext): Structure {
   };
 
   function showItem(el: HTMLElement) {
+    if (ctx.quiet()) return;
     mark(el, item);
     item = el;
     const items = listItems(el);
@@ -799,6 +818,7 @@ export function createStructure(ctx: StructureContext): Structure {
   }
 
   function showSection(el: HTMLElement) {
+    if (ctx.quiet()) return;
     mark(el, section);
     section = el;
     const info = sections.get(el);
@@ -973,7 +993,7 @@ export function createStructure(ctx: StructureContext): Structure {
     event.stopPropagation();
     const first = targets()[0];
     if (first) focusTarget(first);
-    else ctx.notice(launcher, "This page has no lists or sections that can be arranged here");
+    else ctx.notice(launcher, "This page has no lists or sections that can be arranged here", "nothing_to_arrange");
   };
 
   const onFocusOut = (event: FocusEvent) => {
@@ -996,7 +1016,7 @@ export function createStructure(ctx: StructureContext): Structure {
   window.addEventListener("resize", reposition);
 
   const showLauncher = () => {
-    launcher.style.display = targets().length > 0 ? "block" : "none";
+    launcher.style.display = !ctx.quiet() && targets().length > 0 ? "block" : "none";
   };
 
   const scan = () => {
@@ -1042,7 +1062,55 @@ export function createStructure(ctx: StructureContext): Structure {
     return record;
   };
 
+  const describe = (el: HTMLElement, kind: "item" | "section"): { tools: string[]; locked: string | null } => {
+    const lock = (reason: string) => ({ tools: [], locked: reason });
+    if (!enabled) return lock("not_enabled");
+    if (kind === "section") {
+      const parent = el.parentElement;
+      const info = parent && readContainer(parent) ? sections.get(el) : undefined;
+      if (!info || locked.has(info.loc)) return lock("managed_by_developer");
+      const all = sectionSiblings(el);
+      const index = all.indexOf(el);
+      const possible = [index > 0 && "up", index < all.length - 1 && "down", info.host && (isHidden(el) ? "show" : "hide")];
+      return { tools: possible.filter((tool) => tool !== false), locked: null };
+    }
+    if (el.parentElement?.closest(`[${PREVIEW_ATTR}]`)) return lock("unsaved_item");
+    if (locked.has(el.getAttribute(LIST_ATTR) ?? "")) return lock("managed_by_developer");
+    const items = listItems(el);
+    if (checked && !tools.get(el)?.size) {
+      // Zu lange Listen fragt `ask` nie an – darauf zu warten wäre falsch.
+      if (!tools.has(el) && items.length <= MAX_LIST_ITEMS) return lock("checking");
+      return lock(twins.has(el) ? "twin" : "managed_by_developer");
+    }
+    if (changedElsewhere(el)) return lock("save_first");
+    const index = items.indexOf(el);
+    const move = can(el, "move");
+    const possible = [
+      move && index > 0 && "up",
+      move && index < items.length - 1 && "down",
+      can(el, "duplicate") && "duplicate",
+      can(el, "remove") && items.length > 1 && "remove",
+      can(el, "add") && "add",
+    ];
+    return { tools: possible.filter((tool) => tool !== false), locked: null };
+  };
+
   return {
+    describe,
+    hidden: isHidden,
+    run(el, kind, action) {
+      if (!describe(el, kind).tools.includes(action)) return el;
+      if (kind === "section") {
+        if (action === "up" || action === "down") moveSection(el, action === "up" ? -1 : 1);
+        else toggleSection(el);
+        return el;
+      }
+      if (action === "duplicate") return duplicateItem(el) ?? el;
+      if (action === "add") return addItem(el) ?? el;
+      if (action === "remove") removeItem(el);
+      else moveItem(el, action === "up" ? -1 : 1);
+      return action === "remove" ? null : el;
+    },
     allow(lists) {
       if (destroyed || !enabled || !checked) return;
       for (const { id, add, items } of lists) {
@@ -1061,6 +1129,7 @@ export function createStructure(ctx: StructureContext): Structure {
         });
       }
       showLauncher();
+      ctx.changed();
       if (ctx.busy() || item || !hoverTarget?.isConnected) return;
       const under = findItem(hoverTarget);
       if (under) showItem(under);
@@ -1074,6 +1143,7 @@ export function createStructure(ctx: StructureContext): Structure {
         hideBars();
         launcher.style.display = "none";
       }
+      ctx.changed();
     },
     revert: (editId) => revert(editId) !== null,
     lock(editId) {
@@ -1081,7 +1151,7 @@ export function createStructure(ctx: StructureContext): Structure {
       if (!record) return false;
       locked.add(record.lockKey);
       hideBars();
-      ctx.notice(record.el.isConnected ? record.el : record.container, "This part is managed by your developer and can't be rearranged here");
+      ctx.notice(record.el.isConnected ? record.el : record.container, "This part is managed by your developer and can't be rearranged here", "managed_by_developer");
       return true;
     },
     compare(a, b) {

@@ -614,6 +614,58 @@ export function Home() {
   of all sections with the one the preview was built from and refuses if anything
   but texts edited in the Studio differs.
 
+## Canvas: the Studio draws the tools
+
+By default the bridge shows its own small tools inside the page (edit pill,
+formatting toolbar, list and section bars). A Studio can take over instead: the
+page then only draws **outlines**, and the Studio draws every tool outside the
+iframe from what the bridge reports.
+
+- **Negotiation.** A bridge that can do this answers with
+  `ek:git-ready { features: ["canvas"] }`. It changes nothing until the Studio
+  sends `ek:git-canvas { enabled: true }`; `enabled: false` restores the in-page
+  tools. Each `ek:git-canvas` message is complete: omitted fields fall back to
+  their default.
+- **Selecting and editing.** The first click selects, a click on the selected
+  text edits it with the caret at that point; <kbd>Enter</kbd> and <kbd>F2</kbd>
+  do the same, <kbd>Alt</kbd>-click edits at once, and `editOn: "click"` makes
+  the first click edit. Clicking a link or button whose text can be edited
+  selects it instead of following it (action `open` follows it). Controls without
+  editable text – menus, accordions, forms, cookie banners – keep working. A click
+  on free space selects the surrounding list item or section.
+- <kbd>Esc</kbd> cancels the edit, then clears the selection, and only then goes
+  to the Studio as `ek:git-key`.
+- **Outlines** are a CSS `outline` on the element, so they never lag behind while
+  scrolling. Color, width, offset and line style per state come from the Studio;
+  nothing else is accepted, and never CSS text.
+- **Focus.** A Studio button must call `preventDefault()` on `mousedown`, or the
+  edit loses focus and is committed. A Studio *field* (link address) needs the
+  focus: send the action `hold` first and focus the field once
+  `ek:git-selection { held: true }` arrives. `resume`, a format command, `done` or
+  `cancel` ends the hold. Before a command that continues the edit, focus the
+  frame (`iframe.contentWindow.focus()`).
+
+`kind`, `tools`, `locked` and `message` are open sets of codes. Treat an unknown
+tool as absent and an unknown lock as a general "can't be edited here".
+
+| `locked` | Meaning |
+| --- | --- |
+| `assembled` | Text put together from several sources. |
+| `unsupported_markup` | Contains elements the editor can't edit. |
+| `managed_elsewhere` | Not in the source (API, CMS); reported by the Studio. |
+| `managed_by_developer` | This list or section can't be changed safely. |
+| `not_annotated` | No source position, e.g. a component from a package. |
+| `unsaved_item` | Part of a new or duplicated item: save first. |
+| `save_first` | The same list has an unsaved change elsewhere on the page. |
+| `twin` | Another item looks the same: change its text first. |
+| `checking` | The Studio has not answered `ek:git-lists` yet. |
+| `not_enabled` | List and section tools are switched off. |
+| `not_supported` | This bridge can't change the property yet (link target, alt text). |
+
+`message` reports why the last command did nothing: `gone`, `not_available`,
+`composing`, `empty_text`, `unreadable`, `link_unsafe`, `link_needs_selection`,
+`last_item`, `page_changed`, `managed_by_developer`, `unsaved_item`.
+
 ## Message protocol
 
 Defined in [`packages/schema/src/protocol.ts`](../packages/schema/src/protocol.ts)
@@ -623,10 +675,10 @@ carries `channel: "editkraft"` and `v: 1`.
 | Message | Direction | Payload | Meaning |
 | --- | --- | --- | --- |
 | `ek:git-hello` | Studio → site | — | Handshake. |
-| `ek:git-ready` | site → Studio | `pathname`, `annotated` | Bridge active; `annotated` = number of `[data-ek-loc]` elements. Sent exactly once per page load as the answer to the first hello; again only after the pathname changed. |
+| `ek:git-ready` | site → Studio | `pathname`, `annotated`, `features?` | Bridge active; `annotated` = number of `[data-ek-loc]` elements. Sent exactly once per page load as the answer to the first hello; again only after the pathname changed. |
 | `ek:git-navigated` | site → Studio | `pathname` | Client-side route change inside the iframe. |
-| `ek:git-text-edit` | site → Studio | `editId`, `loc`, `pathname`, `oldText`, `newText`, `tag`, `occurrence?`, `context?` | A text was changed inline. |
-| `ek:git-rich-edit` | site → Studio | `editId`, `loc`, `pathname`, `oldHtml`, `newHtml`, `oldText`, `newText`, `tag`, `occurrence?`, `context?`, `formattingChanged?` | A formatted block was changed. |
+| `ek:git-text-edit` | site → Studio | `editId`, `loc`, `pathname`, `oldText`, `newText`, `tag`, `occurrence?`, `context?`, `target?` | A text was changed inline. `target` = element id, with the canvas on. |
+| `ek:git-rich-edit` | site → Studio | `editId`, `loc`, `pathname`, `oldHtml`, `newHtml`, `oldText`, `newText`, `tag`, `occurrence?`, `context?`, `formattingChanged?`, `target?` | A formatted block was changed. |
 | `ek:git-image-pick` | site → Studio | `editId`, `loc`, `pathname`, `src`, `alt` | An image was clicked; the Studio opens its picker. |
 | `ek:git-image-set` | Studio → site | `editId`, `src` | Swap the displayed image locally. |
 | `ek:git-revert` | Studio → site | `editId` | Undo that edit locally (old text / old formatted text / old image). |
@@ -640,6 +692,15 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-list-tools` | Studio → site | `lists: [{ id, add, items }]` | The answer: `add` per list, and per item the allowed `move` / `duplicate` / `remove`. Only these are shown; an item without tools that looks the same as another one in an otherwise changeable list shows a hint to change its text first. Carries no reasons, paths or source; saving is checked again. |
 | `ek:git-list-op` | site → Studio | `editId`, `listLoc`, `listSrc?`, `route`, `op`, `index`, `toIndex?`, `itemFingerprint`, `count`, `label?` | A list item was moved, duplicated, removed or added. |
 | `ek:git-section-op` | site → Studio | `editId`, `sectionLoc`, `route`, `op`, `index?`, `toIndex?`, `count`, `sectionsKey?`, `files?`, `label?` | A section was moved, hidden or shown. |
+| `ek:git-canvas` | Studio → site | `enabled`, `editOn?`, `reveal?`, `outline?` | Switch the canvas on or off and configure it. `reveal: true` outlines everything that can be edited. |
+| `ek:git-select` | Studio → site | `id` or `null`, `scroll?` | Select an element, or clear the selection. |
+| `ek:git-action` | Studio → site | `id`, `action` | `edit`, `done`, `cancel`, `hold`, `resume`, `replace`, `open`, `up`, `down`, `duplicate`, `remove`, `add`, `hide`, `show`. Anything not in the element's `tools` is ignored. |
+| `ek:git-format` | Studio → site | `command`, `value?` | `bold`, `italic`, `link`, `list`, `clear` in the running formatted edit. |
+| `ek:git-set-text` | Studio → site | `id`, `text` | Replace a plain text. Outside an edit the bridge answers with `ek:git-text-edit` (undo: `ek:git-revert`); inside one it is part of the browser's undo history. |
+| `ek:git-get-outline` | Studio → site | — | Ask for `ek:git-outline`. |
+| `ek:git-selection` | site → Studio | `hover`, `selected`, `editing`, `held`, `format?`, `message?` | What is under the pointer and what is selected. Replaces the previous one. Elements carry `id` (valid for this page load), `kind`, `tag`, `label`, `rect`, `ancestors`, `tools`, `locked`, and for texts and images `text?` (selection only), `link?`, `image?`. |
+| `ek:git-geometry` | site → Studio | `moving`, `viewport`, `hover`, `selected` | Where they are, in CSS pixels of the page's viewport. `moving: true` once when scrolling or resizing starts, `moving: false` with the final rectangles 120 ms after it stopped. |
+| `ek:git-outline` | site → Studio | `pathname`, `sections`, `headings`, `elements`, `truncated` | The page's structure: after the canvas was switched on, after navigations and structure changes, and on request. |
 
 Field notes:
 

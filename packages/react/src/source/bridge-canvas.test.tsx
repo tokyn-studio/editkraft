@@ -1,0 +1,523 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { render, cleanup, fireEvent } from "@testing-library/react";
+import { createMessage, parseMessage, type EkGitCanvasNode, type EkGitOutlineMessage, type EkGitSelectionMessage } from "@editkraft/schema";
+import { EditkraftSourceBridge } from "./bridge";
+import { loadBridgeCore } from "./bridge-entry";
+
+beforeAll(async () => {
+  await loadBridgeCore();
+});
+
+const STUDIO = "https://studio.editkraft.test";
+const realParent = Object.getOwnPropertyDescriptor(window, "parent");
+let post: ReturnType<typeof vi.fn>;
+let fakeParent: { postMessage: ReturnType<typeof vi.fn> };
+
+function fromStudio(message: unknown) {
+  const event = new MessageEvent("message", { data: message, origin: STUDIO });
+  Object.defineProperty(event, "source", { value: fakeParent });
+  act(() => {
+    window.dispatchEvent(event);
+  });
+}
+
+const sent = (type: string) => post.mock.calls.map((call) => call[0]).filter((message) => message.type === type);
+const selection = () => sent("ek:git-selection").at(-1) as EkGitSelectionMessage;
+const selected = () => selection().selected as EkGitCanvasNode;
+const outline = () => sent("ek:git-outline").at(-1) as EkGitOutlineMessage;
+const action = (name: string, id = selected().id) => fromStudio(createMessage("ek:git-action", { id, action: name as "edit" }));
+const q = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const LIST = "src/team.tsx:9:12";
+
+const onButton = vi.fn();
+
+function Page() {
+  return (
+    <main data-ek-section-list="1a2b3c4d;app/page.tsx;4:6,5:6">
+      <section data-ek-section="app/page.tsx:4:6" id="hero">
+        <h1 data-ek-loc="app/page.tsx:4:30">Welcome home</h1>
+        <p id="intro" data-ek-loc="app/page.tsx:4:60">
+          Some intro
+        </p>
+        <a id="cta" href="/book" data-ek-loc="app/page.tsx:4:90">
+          Book now
+        </a>
+        <img id="photo" data-ek-loc="app/page.tsx:4:99" src="/photo.jpg" alt="A horse" />
+        <p id="mixed" data-ek-loc="app/page.tsx:4:120" data-ek-mixed="1">
+          © 2026 Acme
+        </p>
+        <div id="rich" data-ek-loc="app/page.tsx:4:130" data-ek-rich="1" dangerouslySetInnerHTML={{ __html: "Read <em>this</em> carefully" }} />
+        <div id="locked" data-ek-loc="app/page.tsx:4:140" data-ek-rich="1" dangerouslySetInnerHTML={{ __html: "<video></video>x" }} />
+        <span id="foreign">From a package</span>
+        <button id="menu" type="button" onClick={onButton}>
+          Menu
+        </button>
+      </section>
+      <section>
+        <h2 data-ek-loc="src/team.tsx:7:6">Our team</h2>
+        <ul>
+          {["Ada", "Bob"].map((name) => (
+            <li key={name} id={name} data-ek-list={LIST} data-ek-item="">
+              <h3 data-ek-loc="src/team.tsx:10:8">{name}</h3>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <EditkraftSourceBridge studioOrigins={[STUDIO]} />
+    </main>
+  );
+}
+
+type Options = Partial<Parameters<typeof createMessage<"ek:git-canvas">>[1]>;
+function start(options: Options = {}, structure = true) {
+  render(<Page />);
+  fromStudio(createMessage("ek:git-hello", {}));
+  if (structure) fromStudio(createMessage("ek:git-structure", { enabled: true }));
+  fromStudio(createMessage("ek:git-canvas", { enabled: true, ...options }));
+}
+
+beforeEach(() => {
+  post = vi.fn();
+  onButton.mockReset();
+  fakeParent = { postMessage: post };
+  Object.defineProperty(window, "parent", { value: fakeParent, configurable: true });
+  window.sessionStorage.clear();
+  window.focus = vi.fn();
+  Element.prototype.scrollIntoView = vi.fn();
+});
+
+afterEach(() => {
+  cleanup();
+  delete (document as { execCommand?: unknown }).execCommand;
+  delete (window as unknown as Record<string, unknown>).__editkraftGitBridge;
+  // Was die Bridge sendet, muss das Studio annehmen können – in jedem Test.
+  for (const [message] of post.mock.calls) expect(parseMessage(message), JSON.stringify(message)).not.toBeNull();
+  if (realParent) Object.defineProperty(window, "parent", realParent);
+  vi.useRealTimers();
+});
+
+describe("Canvas: Aushandlung", () => {
+  it("meldet die Fähigkeit im ready; ohne ek:git-canvas bleibt alles beim Alten", () => {
+    render(<Page />);
+    fromStudio(createMessage("ek:git-hello", {}));
+    expect(sent("ek:git-ready")[0].features).toEqual(["canvas"]);
+    fireEvent.mouseOver(q("#cta"));
+    expect(q("button[data-ek-git-ui]").style.display).toBe("block");
+    fireEvent.click(q("h1"));
+    expect(q("h1").hasAttribute("contenteditable")).toBe(true);
+    expect(sent("ek:git-selection")).toEqual([]);
+    expect(sent("ek:git-outline")).toEqual([]);
+  });
+
+  it("eingeschaltet erscheint keine eigene Oberfläche in der Seite – ausgeschaltet kommt sie zurück", () => {
+    start();
+    fireEvent.mouseOver(q("#cta"));
+    fireEvent.mouseOver(q("#Ada h3"));
+    for (const ui of Array.from(document.querySelectorAll<HTMLElement>("[data-ek-git-ui=layer] > *"))) {
+      expect(ui.style.display).toBe("none");
+    }
+    fireEvent.click(q("h1"));
+    fromStudio(createMessage("ek:git-canvas", { enabled: false }));
+    expect(q("[data-ek-git-canvas]")).toBeNull();
+    expect(selection()).toMatchObject({ hover: null, selected: null });
+    fireEvent.mouseOver(q("#cta"));
+    expect(q("button[data-ek-git-ui]").style.display).toBe("block");
+  });
+});
+
+describe("Canvas: Auswahl", () => {
+  it("Hover meldet Art, Name, Rechteck und Vorfahren – und umrandet per Attribut", () => {
+    start();
+    q("h1").getBoundingClientRect = () => ({ x: 10, y: 20, left: 10, top: 20, width: 300, height: 40 }) as DOMRect;
+    fireEvent.mouseOver(q("h1"));
+    expect(selection().hover).toMatchObject({
+      kind: "text",
+      tag: "h1",
+      label: "Welcome home",
+      rect: { x: 10, y: 20, w: 300, h: 40 },
+      locked: null,
+      ancestors: [{ kind: "section", label: "Welcome home" }],
+    });
+    expect(q("h1").getAttribute("data-ek-git-canvas")).toBe("hover");
+    fireEvent.mouseLeave(document.documentElement);
+    expect(selection().hover).toBeNull();
+    expect(q("h1").hasAttribute("data-ek-git-canvas")).toBe(false);
+  });
+
+  it("der erste Klick wählt aus und liefert den Text, der zweite bearbeitet", () => {
+    start();
+    fireEvent.click(q("h1"));
+    expect(selected()).toMatchObject({ kind: "text", text: "Welcome home", tools: ["edit", "set_text"] });
+    expect(selection().editing).toBe(false);
+    expect(q("h1").hasAttribute("contenteditable")).toBe(false);
+    fireEvent.click(q("h1"));
+    expect(q("h1").hasAttribute("contenteditable")).toBe(true);
+    expect(selection()).toMatchObject({ editing: true, selected: { tools: ["done", "cancel", "hold", "set_text"] } });
+    q("h1").textContent = "Hello";
+    fireEvent.keyDown(q("h1"), { key: "Enter" });
+    expect(sent("ek:git-text-edit")[0]).toMatchObject({ oldText: "Welcome home", newText: "Hello", target: selected().id });
+    expect(selection()).toMatchObject({ editing: false, selected: { text: "Hello" } });
+  });
+
+  it("editOn: click bearbeitet sofort", () => {
+    start({ editOn: "click" });
+    fireEvent.click(q("h1"));
+    expect(selection().editing).toBe(true);
+  });
+
+  it("Enter auf der Auswahl bearbeitet; Escape bricht ab, hebt die Auswahl auf und geht erst dann ans Studio", () => {
+    start();
+    fireEvent.click(q("h1"));
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    expect(selection().editing).toBe(true);
+    fireEvent.keyDown(q("h1"), { key: "Escape" });
+    expect(selection()).toMatchObject({ editing: false, selected: { kind: "text" } });
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(selection().selected).toBeNull();
+    expect(sent("ek:git-key")).toEqual([]);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(sent("ek:git-key")).toHaveLength(1);
+  });
+
+  it("Link: Klick wählt aus statt zu navigieren, nennt das Ziel; »open« löst ihn aus", () => {
+    start();
+    const clicks: boolean[] = [];
+    q("#cta").addEventListener("click", (event) => {
+      clicks.push(event.defaultPrevented);
+      event.preventDefault();
+    });
+    expect(fireEvent.click(q("#cta"))).toBe(false);
+    expect(clicks).toEqual([]);
+    expect(selected()).toMatchObject({ kind: "text", link: { href: "/book", locked: "not_supported" }, tools: ["edit", "set_text", "open"] });
+    action("open");
+    expect(clicks).toEqual([false]);
+  });
+
+  it("Bild: Alt-Text mit Grund, »replace« meldet ek:git-image-pick", () => {
+    start();
+    fireEvent.click(q("#photo"));
+    expect(sent("ek:git-image-pick")).toEqual([]);
+    expect(selected()).toMatchObject({
+      kind: "image",
+      label: "A horse",
+      tools: ["replace"],
+      image: { src: "/photo.jpg", alt: "A horse", altLocked: "not_supported" },
+    });
+    action("replace");
+    expect(sent("ek:git-image-pick")[0]).toMatchObject({ src: "/photo.jpg" });
+  });
+
+  it.each([
+    ["#mixed", "assembled", "text"],
+    ["#locked", "unsupported_markup", "rich"],
+    ["#foreign", "not_annotated", "text"],
+  ])("%s ist gesperrt: %s", (selector, locked, kind) => {
+    start();
+    fireEvent.mouseOver(q(selector));
+    expect(q(selector).getAttribute("data-ek-git-canvas")).toBe("locked");
+    fireEvent.click(q(selector));
+    expect(selected()).toMatchObject({ kind, locked, tools: [] });
+    fireEvent.click(q(selector));
+    expect(selection().editing).toBe(false);
+  });
+
+  it("vom Studio als nicht auffindbar gemeldet → managed_elsewhere", () => {
+    start();
+    fireEvent.click(q("#intro"));
+    fromStudio(createMessage("ek:git-set-text", { id: selected().id, text: "New" }));
+    fromStudio(createMessage("ek:git-mark-unresolvable", { editIds: [sent("ek:git-text-edit")[0].editId], reason: "not_found" }));
+    expect(q("#intro").textContent!.trim()).toBe("Some intro");
+    expect(selected()).toMatchObject({ locked: "managed_elsewhere", tools: [] });
+  });
+
+  it("Bedienelemente ohne editierbaren Text funktionieren weiter", () => {
+    start();
+    fireEvent.click(q("#menu"));
+    expect(onButton).toHaveBeenCalledTimes(1);
+  });
+
+  it("freie Fläche wählt den Listeneintrag bzw. die Sektion; außerhalb hebt auf", () => {
+    start();
+    fireEvent.click(q("#Bob"));
+    expect(selected()).toMatchObject({ kind: "item", label: "Bob", locked: null, tools: ["up", "duplicate", "remove", "add"] });
+    fireEvent.click(q("#hero"));
+    expect(selected()).toMatchObject({ kind: "section", label: "Welcome home", tools: ["down", "hide"] });
+    fireEvent.click(document.body);
+    expect(selection().selected).toBeNull();
+  });
+
+  it("das Studio wählt per id aus (Vorfahre, Gliederung) und hebt auf; unbekannte ids melden »gone«", () => {
+    start();
+    fireEvent.click(q("h1"));
+    const section = selected().ancestors[0]!;
+    fromStudio(createMessage("ek:git-select", { id: section.id, scroll: true }));
+    expect(selected()).toMatchObject({ id: section.id, kind: "section" });
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    fromStudio(createMessage("ek:git-select", { id: null }));
+    expect(selection().selected).toBeNull();
+    fromStudio(createMessage("ek:git-select", { id: "nope" }));
+    expect(selection()).toMatchObject({ selected: null, message: "gone" });
+  });
+
+  it("verschwindet das ausgewählte Element, endet die Auswahl", async () => {
+    start();
+    fireEvent.click(q("h1"));
+    q("h1").remove();
+    await vi.waitFor(() => expect(selection().selected).toBeNull());
+  });
+});
+
+describe("Canvas: Text setzen", () => {
+  it("unberührter Text: wirkt wie getippt, ohne Fokus, und lässt sich zurücknehmen", () => {
+    start();
+    fireEvent.click(q("#intro"));
+    const before = q("#intro").innerHTML;
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    fromStudio(createMessage("ek:git-set-text", { id: selected().id, text: "A  better\nintro" }));
+    expect(focus).not.toHaveBeenCalled();
+    focus.mockRestore();
+    const [edit] = sent("ek:git-text-edit");
+    expect(edit).toMatchObject({ loc: "app/page.tsx:4:60", oldText: "Some intro", newText: "A better intro", target: selected().id });
+    expect(selection()).toMatchObject({ editing: false, selected: { text: "A better intro" } });
+    fromStudio(createMessage("ek:git-revert", { editId: edit.editId }));
+    expect(q("#intro").innerHTML).toBe(before);
+    expect(selected().text).toBe("Some intro");
+  });
+
+  it("in laufender Sitzung über execCommand (Undo des Browsers bleibt ganz)", () => {
+    start();
+    const exec = vi.fn(() => true);
+    Object.defineProperty(document, "execCommand", { value: exec, configurable: true });
+    fireEvent.click(q("h1"));
+    fireEvent.click(q("h1"));
+    fromStudio(createMessage("ek:git-set-text", { id: selected().id, text: "Hi" }));
+    expect(exec).toHaveBeenCalledWith("insertText", false, "Hi");
+    expect(selection().editing).toBe(true);
+    expect(sent("ek:git-text-edit")).toEqual([]);
+  });
+
+  it("leerer Text, gesperrter und formatierter Text bleiben unverändert", () => {
+    start();
+    fireEvent.click(q("h1"));
+    fromStudio(createMessage("ek:git-set-text", { id: selected().id, text: "  " }));
+    for (const selector of ["#mixed", "#rich"]) {
+      const before = q(selector).innerHTML;
+      fireEvent.click(q(selector));
+      fromStudio(createMessage("ek:git-set-text", { id: selected().id, text: "x" }));
+      expect(q(selector).innerHTML).toBe(before);
+    }
+    expect(q("h1").textContent).toBe("Welcome home");
+    expect(sent("ek:git-text-edit")).toEqual([]);
+    expect(sent("ek:git-rich-edit")).toEqual([]);
+  });
+});
+
+describe("Canvas: formatierter Text", () => {
+  const selectWord = () => {
+    const range = document.createRange();
+    range.setStart(q("#rich").firstChild!, 0);
+    range.setEnd(q("#rich").firstChild!, 4);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+  };
+
+  it("Befehle aus dem Studio formatieren; unsichere Links werden gemeldet, nicht gesetzt", () => {
+    start();
+    fireEvent.click(q("#rich"));
+    expect(selected().tools).toEqual(["edit"]);
+    action("edit");
+    expect(selected().tools).toEqual(["done", "cancel", "hold", "bold", "italic", "link", "list", "clear"]);
+    expect(selection().format).toEqual({ bold: false, italic: false, list: false, link: null });
+    selectWord();
+    fromStudio(createMessage("ek:git-format", { command: "link", value: "javascript:alert(1)" }));
+    expect(selection().message).toBe("link_unsafe");
+    fromStudio(createMessage("ek:git-format", { command: "link", value: "https://example.com" }));
+    expect(selection().format!.link).toBe("https://example.com");
+    expect(selection().message).toBeUndefined();
+    action("done");
+    expect(sent("ek:git-rich-edit")[0]).toMatchObject({ newHtml: '<a href="https://example.com">Read</a> <em>this</em> carefully', target: selected().id });
+  });
+
+  it("»hold« hält die Sitzung offen, während ein Feld des Studios den Fokus hat; ein Klick in die Seite übernimmt", () => {
+    start();
+    fireEvent.click(q("#rich"));
+    action("edit");
+    action("hold");
+    expect(selection().held).toBe(true);
+    fireEvent.blur(q("#rich"));
+    expect(selection().editing).toBe(true);
+    action("resume");
+    expect(selection()).toMatchObject({ editing: true, held: false });
+    fireEvent.blur(q("#rich"));
+    expect(selection().editing).toBe(false);
+
+    action("edit");
+    action("hold");
+    fireEvent.click(q("h1"));
+    expect(selection()).toMatchObject({ editing: false, held: false, selected: { tag: "h1" } });
+  });
+
+  it("während einer IME-Komposition werden Befehle abgelehnt", () => {
+    start();
+    const exec = vi.fn(() => true);
+    Object.defineProperty(document, "execCommand", { value: exec, configurable: true });
+    fireEvent.click(q("#rich"));
+    action("edit");
+    exec.mockClear();
+    fireEvent.compositionStart(q("#rich"));
+    fromStudio(createMessage("ek:git-format", { command: "bold" }));
+    expect(exec).not.toHaveBeenCalled();
+    expect(selection().message).toBe("composing");
+    fireEvent.compositionEnd(q("#rich"));
+    fromStudio(createMessage("ek:git-format", { command: "bold" }));
+    expect(exec).toHaveBeenCalledWith("bold", false, undefined);
+  });
+});
+
+describe("Canvas: Listen und Sektionen", () => {
+  it("Aktionen melden dieselben Operationen wie die Leisten in der Seite", () => {
+    start();
+    fireEvent.click(q("#Bob"));
+    action("up");
+    expect(sent("ek:git-list-op")[0]).toMatchObject({ op: "move", index: 1, toIndex: 0 });
+    expect(selected()).toMatchObject({ label: "Bob", tools: ["down", "duplicate", "remove", "add"] });
+    action("duplicate");
+    expect(sent("ek:git-list-op")[1]).toMatchObject({ op: "duplicate", index: 0 });
+    fireEvent.click(q("#hero"));
+    action("hide");
+    expect(sent("ek:git-section-op")[0]).toMatchObject({ op: "hide" });
+    expect(selected().tools).toContain("show");
+    // Nicht angebotene Werkzeuge tun nichts.
+    action("up");
+    expect(sent("ek:git-section-op")).toHaveLength(1);
+  });
+
+  it("Text in einem neuen Eintrag: erst speichern", () => {
+    start();
+    fireEvent.click(q("#Ada"));
+    action("duplicate");
+    const copy = document.querySelector("[data-ek-git-preview] h3")!;
+    expect(copy.closest("li")!.querySelector("[data-ek-git-canvas]")).toBeNull();
+    fireEvent.click(copy);
+    expect(selected()).toMatchObject({ kind: "text", locked: "unsaved_item", tools: [] });
+  });
+
+  it("ein entfernter Eintrag ist nicht mehr ausgewählt", () => {
+    start();
+    fireEvent.click(q("#Ada"));
+    action("remove");
+    expect(sent("ek:git-list-op")[0]).toMatchObject({ op: "remove" });
+    expect(selection().selected).toBeNull();
+  });
+
+  it("nennt den Grund: nicht eingeschaltet, Auskunft offen, gleich aussehend, Entwickler", () => {
+    start({}, false);
+    fireEvent.click(q("#Ada"));
+    expect(selected()).toMatchObject({ kind: "item", locked: "not_enabled", tools: [] });
+    fromStudio(createMessage("ek:git-structure", { enabled: true, checked: true }));
+    expect(selected()).toMatchObject({ locked: "checking", tools: [] });
+    const { id } = sent("ek:git-lists")[0].lists[0];
+    fromStudio(createMessage("ek:git-list-tools", { lists: [{ id, add: false, items: [[], ["move"]] }] }));
+    expect(selected()).toMatchObject({ locked: "managed_by_developer", tools: [] });
+    fireEvent.click(q("#Bob"));
+    expect(selected()).toMatchObject({ locked: null, tools: ["up"] });
+  });
+});
+
+describe("Canvas: Gliederung", () => {
+  it("nennt Sektionen, Überschriften und alles Editierbare – auch Gesperrtes mit Grund", () => {
+    start();
+    expect(outline().sections).toMatchObject([
+      { label: "Welcome home", hidden: false, locked: null, tools: ["down", "hide"] },
+      { label: "Our team", hidden: false, tools: ["up"] },
+    ]);
+    expect(outline().headings.map(({ level, text }) => [level, text])).toEqual([
+      [1, "Welcome home"],
+      [2, "Our team"],
+      [3, "Ada"],
+      [3, "Bob"],
+    ]);
+    expect(outline().headings[1]!.section).toBe(outline().sections[1]!.id);
+    expect(outline().elements.map(({ kind, locked }) => [kind, locked])).toEqual([
+      ["text", null],
+      ["text", null],
+      ["text", null],
+      ["image", null],
+      ["text", "assembled"],
+      ["rich", null],
+      ["rich", "unsupported_markup"],
+      ["text", null],
+      ["text", null],
+      ["text", null],
+    ]);
+    expect(outline().truncated).toBe(false);
+    post.mockClear();
+    fromStudio(createMessage("ek:git-get-outline", {}));
+    expect(sent("ek:git-outline")).toHaveLength(1);
+  });
+
+  it("ohne Sektions-Annotation: Kinder von <main>, gesperrt", () => {
+    render(
+      <main>
+        <section aria-label="Opening hours">
+          <p data-ek-loc="a.tsx:1:1">Mon</p>
+        </section>
+        <EditkraftSourceBridge studioOrigins={[STUDIO]} />
+      </main>,
+    );
+    fromStudio(createMessage("ek:git-hello", {}));
+    fromStudio(createMessage("ek:git-canvas", { enabled: true }));
+    expect(outline().sections).toMatchObject([{ label: "Opening hours", locked: "managed_by_developer", tools: [] }]);
+  });
+
+  it("reveal markiert alles Editierbare und räumt wieder auf", () => {
+    start({ reveal: true });
+    expect(q("#intro").hasAttribute("data-ek-git-reveal")).toBe(true);
+    expect(q("#mixed").hasAttribute("data-ek-git-reveal")).toBe(false);
+    fromStudio(createMessage("ek:git-canvas", { enabled: true }));
+    expect(q("[data-ek-git-reveal]")).toBeNull();
+  });
+});
+
+describe("Canvas: Lage", () => {
+  it("meldet Bewegung einmal beim Scrollen und die endgültige Lage danach", () => {
+    vi.useFakeTimers();
+    start();
+    let y = 100;
+    q("h1").getBoundingClientRect = () => ({ left: 0, top: y, width: 10, height: 10 }) as DOMRect;
+    fireEvent.click(q("h1"));
+    post.mockClear();
+    for (let i = 0; i < 5; i++) {
+      y -= 10;
+      fireEvent.scroll(window);
+      vi.advanceTimersByTime(16);
+    }
+    expect(sent("ek:git-geometry")).toHaveLength(1);
+    expect(sent("ek:git-geometry")[0].moving).toBe(true);
+    vi.advanceTimersByTime(150);
+    expect(sent("ek:git-geometry").at(-1)).toMatchObject({ moving: false, hover: null, selected: { y: 50 } });
+    post.mockClear();
+    vi.advanceTimersByTime(500);
+    expect(post).not.toHaveBeenCalled();
+    // Layout verschiebt sich ohne Scrollen (Bild geladen, Akkordeon).
+    y = 300;
+    vi.advanceTimersByTime(150);
+    expect(sent("ek:git-geometry").at(-1)).toMatchObject({ moving: false, selected: { y: 300 } });
+  });
+
+  it("ohne Hover und Auswahl meldet Scrollen nichts", () => {
+    start();
+    post.mockClear();
+    fireEvent.scroll(window);
+    expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe("Canvas: Aussehen", () => {
+  it("übernimmt Farbe und Maße aus der Nachricht", () => {
+    start({ outline: { hover: { color: "#ff0000", width: 1, offset: -2, style: "dashed" } } });
+    const css = Array.from(document.querySelectorAll("style[data-ek-git-ui]")).map((el) => el.textContent).join("");
+    expect(css).toContain('[data-ek-git-canvas="hover"]{outline:1px dashed #ff0000!important;outline-offset:-2px!important}');
+  });
+});

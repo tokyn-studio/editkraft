@@ -3,6 +3,7 @@
 import { isSafeRichHref, sanitizeRichHtml } from "@editkraft/schema/rich-html";
 import { GIT_SESSION_KEY } from "./git-hello";
 import { createGitMessage, parseGitStudioMessage, type GitSiteMessage } from "./git-protocol";
+import { createCanvas, type Canvas, type Leaf } from "./bridge-canvas";
 import { createStructure, PREVIEW_ATTR, STRUCTURE_STYLES, type Structure } from "./bridge-structure";
 import { canHoldBlocks, normalizeRich, richConforms, richStructure, serializeRich } from "./rich";
 
@@ -44,6 +45,8 @@ const SESSION_KEY = GIT_SESSION_KEY;
 const UNRESOLVABLE_ATTR = "data-ek-git-unresolvable";
 const ACCENT = "#2563eb";
 const UNREADABLE_NOTICE = "Couldn't read this text. Please try again.";
+const LINK_UNSAFE = "Use a link that starts with https://, mailto:, tel:, / or #";
+const LINK_NEEDS_SELECTION = "Select the text you want to link first";
 const NOTICE_MS = 5000;
 const SCAN_DELAY_MS = 500;
 
@@ -861,6 +864,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   let stopWatching: (() => void) | null = null;
   // Listen und Sektionen (bridge-structure.ts): erst nach `ek:git-structure` sichtbar.
   let structure: Structure | null = null;
+  // Auswahl-Modell (bridge-canvas.ts): aus, bis das Studio `ek:git-canvas` schickt.
+  let canvas: Canvas | null = null;
   let scanTimer: ReturnType<typeof setTimeout> | null = null;
   const order = (a: Node, b: Node): number =>
     structure?.compare(a, b) ?? (a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
@@ -1019,6 +1024,10 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   };
 
   const onMouseOver = (event: MouseEvent) => {
+    if (canvas?.on) {
+      canvas.over(event.target);
+      return;
+    }
     if (editing || rich) return;
     const target = event.target;
     if (pill && target instanceof Node && pill.contains(target)) {
@@ -1037,7 +1046,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   // laufender Edit ist hier noch offen – sein Escape bricht nur ihn ab. Die Seite
   // selbst behält die Taste (Menü schließen …): kein preventDefault.
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || event.repeat || isComposing(event)) return;
+    if (isComposing(event) || (canvas?.on && canvas.key(event))) return;
+    if (event.key !== "Escape" || event.repeat) return;
     if (editing || rich) return;
     if (toolbar?.contains(event.target)) return;
     post(createGitMessage("ek:git-key", { key: "Escape" }));
@@ -1059,7 +1069,11 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   };
 
   /** Kurzer Hinweis am Element (kein Dialog): verschwindet von selbst. */
-  const showNotice = (el: Element, text: string) => {
+  const showNotice = (el: Element, text: string, code: string) => {
+    if (canvas?.on) {
+      canvas.changed(code); // das Studio formuliert den Hinweis
+      return;
+    }
     if (!notice) return;
     hideNotice();
     raiseLayer();
@@ -1101,7 +1115,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       // Das DOM wurde während des Edits zerlegt – lieber nichts melden als
       // einen falsch gelesenen Text in den Quelltext schreiben lassen.
       restore(el, nodes);
-      showNotice(el, UNREADABLE_NOTICE);
+      showNotice(el, UNREADABLE_NOTICE, "unreadable");
     } else {
       // Fremde Elemente (z. B. `<div>`-Zeilen des Browsers) nicht stehen lassen:
       // angezeigt wird genau der gemeldete Text.
@@ -1124,10 +1138,12 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
           tag: el.tagName.toLowerCase(),
           occurrence,
           context,
+          ...(canvas?.on ? { target: canvas.idOf(el) } : {}),
         }),
       );
     }
     if (document.activeElement === el) el.blur();
+    canvas?.changed();
   };
 
   /** Fügt Text an der Cursorposition ein – Umbrüche/Tabs als Leerzeichen. */
@@ -1158,6 +1174,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   }
 
   function onEditBlur() {
+    if (canvas?.held) return;
     finishEdit(true);
   }
 
@@ -1201,7 +1218,31 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     insertPlain(text);
   }
 
-  const startEdit = (el: HTMLElement) => {
+  /** Setzt den Cursor an die Klickstelle; false, wenn sie nicht im Text liegt. */
+  const caretAt = (el: HTMLElement, point: { x: number; y: number }): boolean => {
+    const doc = document as Document & {
+      caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+      caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    };
+    let range: Range | null = null;
+    if (doc.caretPositionFromPoint) {
+      const caret = doc.caretPositionFromPoint(point.x, point.y);
+      if (caret && el.contains(caret.offsetNode)) {
+        range = document.createRange();
+        range.setStart(caret.offsetNode, caret.offset);
+      }
+    } else if (doc.caretRangeFromPoint) {
+      const caret = doc.caretRangeFromPoint(point.x, point.y);
+      if (caret && el.contains(caret.startContainer)) range = caret;
+    }
+    if (!range) return false;
+    range.collapse(true);
+    selectRange(range);
+    return true;
+  };
+
+  /** `point`: Cursor dorthin statt alles zu markieren. `quiet`: ohne Fokus – der Text kommt vom Studio. */
+  const startEdit = (el: HTMLElement, point?: { x: number; y: number }, quiet = false) => {
     if (editing) finishEdit(true);
     if (rich) finishRich(true);
     setHover(null);
@@ -1230,13 +1271,14 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     host.addEventListener("paste", onEditPaste);
     host.addEventListener("beforeinput", onEditBeforeInput);
     host.addEventListener("drop", onEditDrop);
+    if (quiet) return;
     host.focus();
 
     // Gesamten Inhalt markieren: Tippen ersetzt den Text, statt ihn an der
     // Cursorposition einzufügen. Ein weiterer Klick setzt den Cursor wie gewohnt.
     try {
       const selection = window.getSelection();
-      if (selection) {
+      if (selection && !(point && caretAt(host, point))) {
         const range = document.createRange();
         range.selectNodeContents(host);
         selection.removeAllRanges();
@@ -1324,11 +1366,11 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
         if (existing) existing.replaceWith(...Array.from(existing.childNodes));
         else exec("unlink");
       } else if (!isSafeRichHref(href)) {
-        return "Use a link that starts with https://, mailto:, tel:, / or #";
+        return LINK_UNSAFE;
       } else if (existing) {
         existing.setAttribute("href", href);
       } else if (!range || range.collapsed) {
-        return "Select the text you want to link first";
+        return LINK_NEEDS_SELECTION;
       } else if (!exec("createLink", href)) {
         wrapSelection("a", href);
       }
@@ -1393,10 +1435,12 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
           // Nur der Wortlaut anders (gleiche Tags, gleiche Link-Ziele, Text an
           // denselben Stellen) → false.
           formattingChanged: richStructure(newHtml) !== richStructure(current.canonicalOld),
+          ...(canvas?.on ? { target: canvas.idOf(el) } : {}),
         }),
       );
     }
     if (document.activeElement === el) el.blur();
+    canvas?.changed();
   }
 
   function onRichKeyDown(event: KeyboardEvent) {
@@ -1427,7 +1471,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
 
   function onRichBlur(event: FocusEvent) {
     // Fokus wandert in die Toolbar (Link-Feld): Sitzung bleibt offen.
-    if (toolbar?.contains(event.relatedTarget)) return;
+    if (canvas?.held || toolbar?.contains(event.relatedTarget)) return;
     finishRich(true);
   }
 
@@ -1515,33 +1559,43 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     // Cursor an die Klickstelle (nicht alles markieren: Tippen würde sonst die
     // gesamte Formatierung ersetzen); ohne Klickposition ans Ende.
     try {
-      let range: Range | null = null;
-      const doc = document as Document & {
-        caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
-        caretRangeFromPoint?: (x: number, y: number) => Range | null;
-      };
-      if (point && doc.caretPositionFromPoint) {
-        const caret = doc.caretPositionFromPoint(point.x, point.y);
-        if (caret && el.contains(caret.offsetNode)) {
-          range = document.createRange();
-          range.setStart(caret.offsetNode, caret.offset);
-        }
-      } else if (point && doc.caretRangeFromPoint) {
-        const caret = doc.caretRangeFromPoint(point.x, point.y);
-        if (caret && el.contains(caret.startContainer)) range = caret;
-      }
-      if (!range) {
-        range = document.createRange();
+      if (!point || !caretAt(el, point)) {
+        const range = document.createRange();
         range.selectNodeContents(el);
         range.collapse(false);
+        selectRange(range);
       }
-      range.collapse(true);
-      selectRange(range);
     } catch {
       // ohne Selection-API bleibt der Cursor, wo der Browser ihn setzt
     }
-    toolbar?.show(el, { list: rich.blocks });
+    if (!canvas?.on) toolbar?.show(el, { list: rich.blocks });
   }
+
+  /**
+   * Ersetzt den Text eines Elements durch einen vom Studio. In laufender Sitzung als
+   * Eingabe (gehört zum Undo-Verlauf des Browsers), sonst als eigener, fertiger Edit.
+   */
+  const setText = (el: HTMLElement, text: string): string | null => {
+    const flat = collapseText(text);
+    if (flat === "") return "empty_text";
+    if (editing?.el === el) {
+      const range = document.createRange();
+      range.selectNodeContents(editing.host);
+      selectRange(range);
+      if (!exec("insertText", flat)) editing.host.textContent = flat;
+      return null;
+    }
+    startEdit(el, undefined, true);
+    const host = editing!.host;
+    // Den Textknoten der Seite behalten: React hält eine Referenz darauf.
+    const own = Array.from(host.childNodes).find((node) => node.nodeType === Node.TEXT_NODE) as Text | undefined;
+    if (own) {
+      own.data = flat;
+      host.replaceChildren(own);
+    } else host.textContent = flat;
+    finishEdit(true);
+    return null;
+  };
 
   // --- Bilder ----------------------------------------------------------------
 
@@ -1573,9 +1627,86 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     // "rich-locked"/"mixed"/"unresolvable": bewusst keine Aktion und keine Nachricht
   };
 
+  // --- Auswahl-Modell (Canvas) -------------------------------------------------
+
+  /** Das kleinste Auswählbare unter `target` – im Unterschied zu `classify` auch Text, der sich nicht bearbeiten lässt. */
+  const leafOf = (target: Element): Leaf | null => {
+    if (target.closest(`[${UI_ATTR}]`)) return null;
+    const unsaved = structure?.isPreview(target) ?? false;
+    const hit = unsaved ? null : classify(target);
+    if (hit) {
+      const kind = hit.el instanceof HTMLImageElement ? "image" : hit.el.hasAttribute(RICH_ATTR) ? "rich" : "text";
+      const locked =
+        hit.kind === "mixed"
+          ? "assembled"
+          : hit.kind === "rich-locked"
+            ? "unsupported_markup"
+            : hit.kind === "unresolvable"
+              ? "managed_elsewhere"
+              : null;
+      return { el: hit.el, kind, locked };
+    }
+    if (!(target instanceof HTMLElement) || NON_TEXT_TAGS.has(target.tagName)) return null;
+    if (target instanceof HTMLImageElement) return { el: target, kind: "image", locked: unsaved ? "unsaved_item" : "not_annotated" };
+    const ownText = Array.from(target.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && (node as Text).data.trim() !== "");
+    if (!ownText) return null;
+    return { el: target, kind: "text", locked: unsaved ? "unsaved_item" : target.hasAttribute(LOC_ATTR) ? "unsupported_markup" : "not_annotated" };
+  };
+
+  const LINK_ERRORS: Record<string, string> = { [LINK_UNSAFE]: "link_unsafe", [LINK_NEEDS_SELECTION]: "link_needs_selection" };
+
+  const startCanvas = () =>
+    createCanvas({
+      post,
+      leaf: leafOf,
+      session: () => {
+        if (editing) return { el: editing.el, list: false, format: null };
+        if (!rich) return null;
+        const range = richSelection();
+        const at = range?.commonAncestorContainer ?? null;
+        // Nach dem Verlinken umschließt die Auswahl den Link, statt in ihm zu liegen.
+        const only = at === rich.el && range!.startOffset + 1 === range!.endOffset ? rich.el.childNodes[range!.startOffset]! : at;
+        return {
+          el: rich.el,
+          list: rich.blocks,
+          format: {
+            bold: queryState("bold"),
+            italic: queryState("italic"),
+            list: enclosing(at, "li") !== null,
+            link: enclosing(only, "a")?.getAttribute("href")?.slice(0, 2000) ?? null,
+          },
+        };
+      },
+      begin: (leaf, point) => {
+        if (leaf.kind === "text") startEdit(leaf.el, point);
+        else if (leaf.kind === "rich") startRich(leaf.el, point);
+        else pickImage(leaf.el as HTMLImageElement);
+      },
+      finish: (commit) => {
+        finishEdit(commit);
+        finishRich(commit);
+      },
+      setText,
+      format: (command, value) => {
+        const error = richCommand(command, value);
+        return error && (LINK_ERRORS[error] ?? "not_available");
+      },
+      structure: () => structure,
+      text: renderedText,
+      src: sourceSrc,
+      interactive: INTERACTIVE,
+      uiAttr: UI_ATTR,
+      locAttr: LOC_ATTR,
+      editingAttr: EDITING_ATTR,
+    });
+
   // --- Klick -----------------------------------------------------------------
 
   const onClick = (event: MouseEvent) => {
+    if (canvas?.on) {
+      canvas.click(event);
+      return;
+    }
     const target = event.target;
     if (pill && pillTarget && target instanceof Node && pill.contains(target)) {
       event.preventDefault();
@@ -1595,7 +1726,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     if (target instanceof Element && structure?.isPreview(target)) {
       event.preventDefault();
       event.stopPropagation();
-      showNotice(target, "Save your changes first – you can edit this item once the preview has been updated");
+      showNotice(target, "Save your changes first – you can edit this item once the preview has been updated", "unsaved_item");
       return;
     }
     const hit = classify(target);
@@ -1622,7 +1753,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     if (shared.ready?.origin === origin && shared.ready.pathname === lastPath) return;
     shared.ready = { origin, pathname: lastPath };
     const annotated = document.querySelectorAll(`[${LOC_ATTR}]`).length;
-    post(createGitMessage("ek:git-ready", { pathname: lastPath, annotated }));
+    post(createGitMessage("ek:git-ready", { pathname: lastPath, annotated, features: ["canvas"] }));
   };
 
   const activate = (origin: string, solicited: boolean) => {
@@ -1841,6 +1972,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
           sourceSrc,
           notice: showNotice,
           raise: raiseLayer,
+          quiet: () => canvas?.on ?? false,
+          changed: () => canvas?.refresh(),
         });
       }
       structure?.setEnabled(message.enabled, message.checked === true);
@@ -1848,6 +1981,30 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       structure?.allow(message.lists);
     } else if (message.type === "ek:git-revert") {
       if (!structure?.revert(message.editId)) revert(message.editId);
+      canvas?.refresh();
+    } else if (message.type === "ek:git-canvas") {
+      if (!canvas && !message.enabled) return;
+      canvas ??= startCanvas();
+      canvas.configure(message);
+      if (message.enabled) {
+        setHover(null);
+        hidePill();
+        hideNotice();
+        toolbar?.hide();
+        structure?.hide();
+      }
+      // Tastatur-Einstieg der Leisten in der Seite aus- bzw. wieder einblenden.
+      structure?.scan();
+    } else if (message.type === "ek:git-select") {
+      canvas?.select(message);
+    } else if (message.type === "ek:git-action") {
+      canvas?.action(message);
+    } else if (message.type === "ek:git-format") {
+      canvas?.format(message);
+    } else if (message.type === "ek:git-set-text") {
+      canvas?.setText(message);
+    } else if (message.type === "ek:git-get-outline") {
+      canvas?.outline();
     } else if (message.type === "ek:git-get-scroll") {
       const finite = (value: number) => (Number.isFinite(value) ? value : 0);
       post(createGitMessage("ek:git-scroll", { x: finite(window.scrollX), y: finite(window.scrollY) }));
@@ -1871,6 +2028,10 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
         el.setAttribute(UNRESOLVABLE_ATTR, reason);
         richOk.delete(el);
         if (hovered === el) setHover(null);
+      }
+      if (canvas?.on) {
+        canvas.refresh();
+        return;
       }
       if (pillTarget && affected.has(pillTarget.el)) hidePill();
       // Der Zeiger steht meist noch auf dem gerade bearbeiteten Element: den Hinweis
@@ -1908,9 +2069,13 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       hidePill();
       structure?.hide();
       post(createGitMessage("ek:git-navigated", { pathname }));
+      canvas?.reset();
       // Der Router meldet den Pfad oft vor dem Rendern der neuen Seite.
       if (scanTimer) clearTimeout(scanTimer);
-      scanTimer = setTimeout(() => structure?.scan(), SCAN_DELAY_MS);
+      scanTimer = setTimeout(() => {
+        structure?.scan();
+        canvas?.refresh();
+      }, SCAN_DELAY_MS);
     },
     destroy() {
       if (destroyed) return;
@@ -1920,6 +2085,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       if (editing) finishEdit(false);
       if (rich) finishRich(false);
       if (scanTimer) clearTimeout(scanTimer);
+      canvas?.destroy();
+      canvas = null;
       structure?.destroy();
       structure = null;
       toolbar?.destroy();
