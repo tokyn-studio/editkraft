@@ -610,7 +610,7 @@ function createRichToolbar(mount: HTMLElement, handlers: {
 }): RichToolbar {
   const BUTTON =
     "margin:0;padding:0 8px;min-width:28px;height:28px;border:0;border-radius:4px;background:transparent;" +
-    "color:#111827;font:500 13px/28px system-ui,sans-serif;cursor:pointer;white-space:nowrap";
+    "color:inherit;font:inherit;cursor:pointer;white-space:nowrap";
   const root = document.createElement("div");
   root.setAttribute(UI_ATTR, "");
   root.setAttribute("role", "toolbar");
@@ -653,14 +653,14 @@ function createRichToolbar(mount: HTMLElement, handlers: {
   input.setAttribute("aria-label", "Link URL");
   input.style.cssText =
     "flex:1;min-width:220px;height:28px;box-sizing:border-box;margin:0;padding:0 8px;border:1px solid #d1d5db;" +
-    "border-radius:4px;background:#fff;color:#111827;font:400 13px/26px system-ui,sans-serif";
+    "border-radius:4px;background:#fff;color:inherit;font:inherit";
   const apply = button("Apply", "Apply link", "link-apply", `;background:${ACCENT};color:#fff`);
   apply.type = "submit";
   const cancel = button("Cancel", "Cancel link", "link-cancel");
   form.append(input, apply, cancel);
   const error = document.createElement("div");
   error.setAttribute("role", "alert");
-  error.style.cssText = "display:none;padding:2px 4px 0;color:#b91c1c;font:400 12px/18px system-ui,sans-serif";
+  error.style.cssText = "display:none;padding:2px 4px 0;color:#b91c1c";
   root.append(row, form, error);
   mount.appendChild(root);
 
@@ -685,6 +685,14 @@ function createRichToolbar(mount: HTMLElement, handlers: {
   const closeLink = () => {
     form.style.display = "none";
     setError(null);
+    savedRange = null;
+  };
+
+  const cancelLink = () => {
+    const range = savedRange;
+    closeLink();
+    savedRange = range;
+    restoreSelection();
     savedRange = null;
   };
 
@@ -735,11 +743,7 @@ function createRichToolbar(mount: HTMLElement, handlers: {
       }
     } else if (command === "link-apply") submitLink();
     else if (command === "link-cancel") {
-      const range = savedRange;
-      closeLink();
-      savedRange = range;
-      restoreSelection();
-      savedRange = null;
+      cancelLink();
     } else handlers.command(command as RichCommand);
   };
 
@@ -751,11 +755,7 @@ function createRichToolbar(mount: HTMLElement, handlers: {
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape" && form.style.display !== "none") {
       event.preventDefault();
-      const range = savedRange;
-      closeLink();
-      savedRange = range;
-      restoreSelection();
-      savedRange = null;
+      cancelLink();
     }
     event.stopPropagation();
   };

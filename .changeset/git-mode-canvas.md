@@ -3,20 +3,17 @@
 "@editkraft/react": minor
 ---
 
-Git mode: a selection model for editors that draw their own tools ("canvas").
+Git mode: the Studio draws the editing tools, and lists, sections, link targets and alt texts can be changed.
 
-- **Protocol.** New messages `ek:git-canvas`, `ek:git-select`, `ek:git-action`, `ek:git-format`, `ek:git-set-text`, `ek:git-set-property`, `ek:git-preview-text`, `ek:git-reapply`, `ek:git-get-outline` (Studio → site) and `ek:git-selection`, `ek:git-geometry`, `ek:git-outline`, `ek:git-shortcut`, `ek:git-property-edit` (site → Studio). `ek:git-ready` carries the optional `features` and `instance`, text edits the optional `target`.
-- **Opt-in.** Nothing changes until the Studio sends `ek:git-canvas { enabled: true }`, which it only does when the bridge announced the feature. Older Studios and older packages keep working together as before.
-- **What the bridge reports.** Hover and selection with kind, position, ancestors, available tools and a stable code when something can't be edited; link targets and alt texts, each with its own lock and, for the selected element, its place in the source so that the Studio can ask beforehand whether it can be changed; the page's sections, headings and editable elements.
-- **What the Studio can do.** Select, edit, format, replace a text without opening it, pick images, move/duplicate/remove/hide. The page itself then only draws outlines.
-- **Link targets and alt texts** can be changed like texts. Links without text of their own (cards, logos) get the new build-time attribute `data-ek-href`.
-- **Behaviour with the canvas on.** A click on a text – linked or not – sets the caret, Cmd/Ctrl-click follows the link; Esc keeps what was typed; an emptied text gets its wording back; a suggestion can be shown without becoming a change.
-- **Typed text is never dropped:** reloading or leaving the page, a route change, a removed element and unmounting the bridge now commit a running edit instead of discarding it, with the pathname it was typed on. A remounted bridge announces itself to the Studio.
-- **Lists and sections** report position, number of entries, direction and the rectangles of all slots. `ek:git-move` moves an entry to any place as one operation; with `preview` the page only draws the insertion line.
-- **Using the page while editing.** Alt-click hands one click to the page; `use: true` hands over all of them. Links that leave the site are not followed inside the editor.
-- **Caret.** Opening a text for editing no longer selects all of it: the caret is at the tapped place or at the end. Home, End and Cmd+arrows move the caret instead of scrolling the page. Buttons can be edited in Safari.
-- **Keyboard and screen readers.** Arrow keys start at the first visible editable part, keys always act on the selected element, and it receives the focus.
-- `dirty`, caret position, rendered colors, `marked` elements, own key combinations (`keys`), separate looks for locked parts, and `ek:git-restore` to show unsaved texts again after a reload.
-- **Removed:** the bars for lists and sections inside the page. They are available only through the selection model, so the Studio that supports it has to be live before a site updates to this version.
-- The always-loaded bridge entry stays below 2 KB gzipped (about 1 KB); the lazily loaded editor core is about 27 KB.
-- Docs: "Canvas: the Studio draws the tools" in `docs/GIT-MODE.md`.
+**Update order.** Lists and sections can be changed only with a Studio that supports the new selection model ("canvas"). With an older Studio, texts, formatted texts and images are edited as before, with the tools inside the page; lists and sections can't be changed then.
+
+- **Selection model.** A bridge announces its abilities in `ek:git-ready { features, instance }`. After `ek:git-canvas { enabled: true }` the page draws only outlines, and the bridge reports what is under the pointer, what is selected, where it is and what can be done with it, or a code for the reason why not. The Studio answers with `ek:git-select`, `ek:git-action`, `ek:git-format`, `ek:git-set-text`, `ek:git-set-property`, `ek:git-preview-text`, `ek:git-reapply` and `ek:git-move`. Text edits carry the optional `target`.
+- **List items.** Items rendered by a direct `items.map(…)` JSX child can be moved to any place, duplicated, removed or added. The build annotation marks them with `data-ek-list`, `data-ek-item` and `data-ek-list-src`; own components opt in with `data-ek-item`. With `ek:git-structure { enabled, checked: true }` the bridge asks the Studio which lists can be changed (`ek:git-lists`, `ek:git-list-tools`) and offers only that. Changes arrive as `ek:git-list-op`.
+- **Sections.** Direct element children of `<main>` in a `page` file below `app/`, or of any host element marked with `data-ek-sections`, can be moved; host elements can also be hidden and shown again. Changes arrive as `ek:git-section-op`. Reverting an operation also reverts the later ones in the same list or section container.
+- **Link targets and alt texts** can be changed like texts (`ek:git-property-edit`). Links without text of their own (cards, logos) get the build-time attribute `data-ek-href`.
+- **Editing with the canvas on.** A click sets the caret, in linked texts too; nothing is preselected. Esc and leaving the text keep what was typed, an emptied text gets its wording back. Home, End and Cmd+arrows move the caret instead of scrolling the page. Arrow keys, Enter and Delete act on the selected element, which receives the focus.
+- **Using the page while editing.** Alt-click hands one click to the page; `use: true` hands over all of them. Forms are not sent, links to another origin are not followed and downloads are not started; the Studio gets a code for it. The limits are listed under "Nothing leaves the editor" in `docs/GIT-MODE.md`.
+- **Typed text is kept.** Reloading or leaving the page, a route change, a removed element and unmounting the bridge commit a running edit instead of discarding it, with the pathname it was typed on. `ek:git-restore` shows unsaved plain texts again after a reload.
+- **Fixed:** buttons can be edited in Safari's engine (WebKit), where they lost the focus at once.
+- **Size, gzipped.** The bridge entry in the site's own bundle is about 1 KB. The editor, loaded only inside the Studio, is about 27 KB.
+- Docs: "Lists and sections" and "Canvas: the Studio draws the tools" in `docs/GIT-MODE.md`.

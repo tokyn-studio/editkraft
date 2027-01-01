@@ -6,10 +6,10 @@
 ![status](https://img.shields.io/badge/git%20mode-early%20access-orange)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
-> **Status — git mode: early access.** Text and image editing is built and
-> tested on a real site, but the packages containing it are not published to npm
-> yet. Formatted (rich) text, blog posts in Git and an AI agent are planned, not
-> shipped. See [Status](#status).
+> **Status — git mode: early access.** It needs `@editkraft/react` 0.16.0 or
+> later; 0.14.2 and older have classic mode only. Texts, simple formatted text,
+> images, link targets, lists and sections can be edited within the limits listed
+> below. It is tested on one real Next.js site so far. See [Status](#status).
 
 Sites built with Claude Code, Codex or Cursor ship fast — and then the client
 asks to change a headline. The site is a Next.js repo with no CMS behind it, so
@@ -124,9 +124,9 @@ root component. See [Vite + React](docs/GIT-MODE.md#vite--react).
   Vercel preview deployment once the config is wrapped. If your previews are
   public and you consider paths sensitive, protect the previews or set
   `EDITKRAFT_SOURCE=0` and enable annotation only for the draft branch.
-- Only a tiny entry of the bridge (about 1 KB gzipped: the iframe check and
+- Only a small entry of the bridge (about 1 KB gzipped: the iframe check and
   the handshake gate) is part of your production client bundle, where it stays
-  inert. The editor itself is a separate chunk that is fetched only inside an
+  inert. The editor itself is a separate chunk (about 27 KB gzipped) that is fetched only inside an
   iframe, after an allowed Studio origin has sent the handshake. Neither part
   contains Zod.
 - What goes over `postMessage`: the current pathname, the number of annotated
@@ -171,8 +171,12 @@ build.
   direct child.
 - **Assembled text is not editable.** `<p>© {year} {name}</p>` has no single
   literal in the source; it is outlined with a notice instead.
-- **Formatted text is not editable yet.** Containers rendered with
-  `dangerouslySetInnerHTML` are detected and outlined ("edit coming soon").
+- **Formatted text is editable only within a small set of tags.** That applies to
+  containers rendered with `dangerouslySetInnerHTML`; blocks with anything else
+  stay locked. See [Formatted text](docs/GIT-MODE.md#formatted-text).
+- **Lists and sections can be changed only where the source proves what the change
+  means**, for example a `.map(…)` over an array literal. See
+  [Lists and sections](docs/GIT-MODE.md#lists-and-sections).
 - **`dangerouslySetInnerHTML` is only detected when set directly on a host
   element** — not when a wrapper component applies it.
 - Text that comes from a CMS, an API or a database at runtime is located at the
@@ -186,11 +190,8 @@ build.
 
 | | |
 | --- | --- |
-| Text and image editing in git mode | built, tested on a real site, **not yet on npm** |
-| Automatic setup pull request | in progress |
-| Formatted (rich) text | planned |
-| Blog posts in Git | planned |
-| AI agent | planned |
+| Texts, simple formatted text, images, link targets, alt texts | early access, from `@editkraft/react` 0.16.0 |
+| Lists and sections | early access, from `@editkraft/react` 0.16.0 |
 | Classic mode | supported for existing sites, no new features planned |
 
 Want early access? Write to [hi@editkraft.com](mailto:hi@editkraft.com).

@@ -6,10 +6,10 @@ sites are supported at an early stage — see [Vite + React](#vite--react). For 
 and the security summary see the [root README](../README.md); this page is the
 reference.
 
-> **Status: early access.** Text and image editing works and is tested on a
-> real site. It is not published to npm yet. Formatted text is editable within
-> a small, strict set of tags (see [Formatted text](#formatted-text)). Blog
-> posts and the AI agent are planned.
+> **Status: early access.** It needs `@editkraft/react` 0.16.0 or later and is
+> tested on one real Next.js site so far. Formatted text is editable within a
+> small, strict set of tags (see [Formatted text](#formatted-text)), lists and
+> sections where the source allows it (see [Lists and sections](#lists-and-sections)).
 
 - [Setup](#setup)
 - [When annotation is active](#when-annotation-is-active)
@@ -649,8 +649,15 @@ has no bars of its own for them.
 - **Using the page.** <kbd>Alt</kbd>-click hands that one click to the page (cookie
   banner, accordion, tab, menu) after keeping what was typed. With `use: true` in
   `ek:git-canvas` all clicks and keys belong to the page until it is switched off;
-  `using: true` confirms it. A link that leaves the site is never followed inside the
-  editor (`message: "leaves_site"`).
+  `using: true` confirms it.
+- **Nothing leaves the editor.** While the canvas is on, in both ways of using the page:
+  forms are not sent, and the page's own submit handlers don't run
+  (`message: "form_blocked"`; `method="dialog"` still works). Links to another origin,
+  including new tabs, `mailto:` and `tel:`, are not opened (`leaves_site`), downloads not
+  started (`download_blocked`). In browsers with the Navigation API this also covers
+  changes made by the page's code, such as `location.href = …`. Not covered: requests a
+  script sends on an ordinary button, redirects by the server, embedded frames, and
+  such code in browsers without that API.
 - **Moving.** Items and sections carry `index`, `count` and `direction`, and
   `ek:git-geometry` carries `list` with the area and every slot. `ek:git-move { id,
   toIndex }` moves over any distance as one operation with one undo; `preview: true`
@@ -741,7 +748,8 @@ tool as absent and an unknown lock as a general "can't be edited here".
 
 `message` reports why the last command did nothing: `gone`, `not_available`,
 `composing`, `empty_text`, `unreadable`, `link_unsafe`, `link_needs_selection`,
-`last_item`, `page_changed`, `managed_by_developer`, `unsaved_item`, `leaves_site`.
+`last_item`, `page_changed`, `managed_by_developer`, `unsaved_item`, `leaves_site`,
+`download_blocked`, `form_blocked`.
 
 ## Message protocol
 

@@ -562,7 +562,8 @@ export type EkGitCanvasOutlineStyle = z.infer<typeof canvasOutlineStyle>;
  *  - `reveal`: alles Editierbare der Seite umranden, Gesperrtes mit `outline.revealLocked`.
  *  - `use`: die Seite BENUTZEN statt bearbeiten (Cookie-Banner, Akkordeon, Tabs, Menü):
  *    Klicks und Tasten gehören der Seite, Getipptes wird vorher übernommen. Nur
- *    Links aus der Site heraus bleiben gesperrt (`message: "leaves_site"`).
+ *    Formulare, Links aus der Site heraus und Downloads bleiben gesperrt
+ *    (`message`: `form_blocked`, `leaves_site`, `download_blocked`).
  *  - `keys`: weitere Tasten, die das Studio haben will (`mod+shift+u`; `mod` = Cmd/Strg,
  *    Reihenfolge mod, alt, shift). Gemeldet als `ek:git-shortcut { shortcut: "key", key }`.
  *  - `marked`: ids, deren Lage das Studio laufend braucht (Kommentare, offene Änderungen);

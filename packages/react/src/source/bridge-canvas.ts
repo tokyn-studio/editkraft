@@ -146,9 +146,26 @@ function caretOf(el: HTMLElement): EkGitCanvasRect | null {
   return rect ? { x: rect.left, y: rect.top, w: rect.width, h: rect.height } : null;
 }
 
-/** Führt der Link aus der Site heraus (im iframe wäre der Editor weg)? Neue Tabs sind unbedenklich. */
-const leaves = (link: Element | null): boolean =>
-  link instanceof HTMLAnchorElement && link.target !== "_blank" && /^https?:$/.test(link.protocol) && link.origin !== window.location.origin;
+const FILE = /\.(pdf|zip|rar|7z|docx?|xlsx?|pptx?|csv|ics|vcf|epub|mp[34]|dmg|exe)$/i;
+
+/** Warum ein Ziel im Editor nicht geöffnet wird: die Vorschau wäre weg. null = Seite dieser Site. */
+function blocked(href: string, download: boolean): string | null {
+  try {
+    const url = new URL(href, document.baseURI);
+    if (url.protocol === "javascript:") return null;
+    return url.origin !== location.origin ? "leaves_site" : download || FILE.test(url.pathname) ? "download_blocked" : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Dasselbe für den Link unter einem Klick, auch in SVG und Web-Komponenten. */
+function blockedLink(event: Event): string | null {
+  const link = event.composedPath().find((node): node is Element => node instanceof Element && /^(a|area)$/.test(node.localName));
+  const href = link?.getAttribute("href") ?? link?.getAttribute("xlink:href");
+  if (!link || !href) return null;
+  return /^_(top|parent)$/i.test(link.getAttribute("target") ?? "") ? "leaves_site" : blocked(href, link.hasAttribute("download"));
+}
 
 /**
  * Pos1/Ende und Cmd+Pfeile: auf dem Mac (und in kurzen Texten) rollt der Browser damit
@@ -687,6 +704,30 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     }
   };
 
+  const block = (event: Event, code: string) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    push(code);
+  };
+  // Auch `onSubmit` der Seite bleibt aus: es würde die Anfrage selbst abschicken. `method="dialog"` schließt nur ein Fenster.
+  const onSubmit = (event: Event) => {
+    const form = event.target as Element;
+    const method = (event as SubmitEvent).submitter?.getAttribute("formmethod") ?? form.getAttribute("method");
+    if (on && method !== "dialog" && !form.closest(`[${ctx.uiAttr}]`)) block(event, "form_blocked");
+  };
+  /** `submit` verlässt eine Web-Komponente nicht: dort selbst zuhören, sobald jemand sie benutzt. */
+  const guard = (event: Event) => {
+    for (const node of event.composedPath()) if (node instanceof ShadowRoot) node.addEventListener("submit", onSubmit, true);
+  };
+  /** Wechsel durch den Code der Seite (`location.href = …`). Neuladen durch das Studio meldet der Browser hier nicht. */
+  const onNavigate = (event: Event) => {
+    const { destination, downloadRequest, formData } = event as Event & { destination: { url: string }; downloadRequest: unknown; formData: unknown };
+    const code = blocked(destination.url, downloadRequest != null) ?? (formData ? "form_blocked" : null);
+    if (code && event.cancelable) block(event, code);
+  };
+  const nativeSubmit = HTMLFormElement.prototype.submit;
+  const noSubmit = () => push("form_blocked");
+
   const listen = (add: boolean) => {
     const toggle = (target: EventTarget, type: string, listener: (event: Event) => void) =>
       add ? target.addEventListener(type, listener, true) : target.removeEventListener(type, listener, true);
@@ -697,15 +738,23 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     toggle(document, "focusin", onBack);
     toggle(document, "input", onInput);
     toggle(document, "selectionchange", onSelectionChange);
+    toggle(window, "submit", onSubmit);
+    const { navigation } = window as { navigation?: EventTarget };
+    if (navigation) toggle(navigation, "navigate", onNavigate);
+    // `form.submit()` löst kein Ereignis aus.
+    const forms = HTMLFormElement.prototype;
+    if (add) forms.submit = noSubmit;
+    else if (forms.submit === noSubmit) forms.submit = nativeSubmit;
     toggle(window, "scroll", onMove);
     toggle(window, "resize", onMove);
   };
 
   const follow = (el: HTMLElement | null) => {
-    if (leaves(el)) return push("leaves_site");
     opening = true;
     try {
-      el?.click();
+      // Links in SVG kennen kein click().
+      if (el?.click) el.click();
+      else el?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     } finally {
       opening = false;
     }
@@ -968,18 +1017,20 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     click(event) {
       const target = event.target;
       const inner = innermost(event);
-      if (opening || !(target instanceof Element) || target.closest(`[${ctx.uiAttr}]`)) return;
+      if (!(target instanceof Element) || target.closest(`[${ctx.uiAttr}]`)) return;
+      guard(event);
       const swallow = () => {
         event.preventDefault();
         event.stopPropagation();
       };
+      /** Der Klick gehört der Seite – außer er führt aus ihr heraus. */
+      const pass = () => {
+        const code = blockedLink(event);
+        if (code) block(event, code);
+      };
+      if (opening || using) return pass();
       const session = ctx.session();
       const link = control(inner) ?? control(target);
-      if (using) {
-        if (!leaves(link)) return;
-        swallow();
-        return push("leaves_site");
-      }
       // Alt+Klick: diesen einen Klick bekommt die Seite (Akkordeon, Tab, Cookie-Banner). Nachgestellt,
       // denn ein echter Alt+Klick auf einen Link lädt dessen Ziel herunter.
       if (event.altKey) {
@@ -1007,7 +1058,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       // Ein Link mit gesperrtem Text nicht: die Seite wäre weg, bevor jemand den Grund liest.
       if (active && (!leaf || (leaf.locked && !active.matches("a[href]")))) {
         if (leaf) pick(leaf);
-        return;
+        return pass();
       }
       swallow();
       hover = null;
@@ -1031,6 +1082,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       };
       // In Feldern der Seite gehören alle Tasten der Seite – auch in Web-Komponenten, in die niemand hineinsieht.
       const inner = innermost(event);
+      guard(event);
       if (!session && (inner.matches(FIELD) || inner.localName.includes("-"))) return false;
       const combo = comboOf(event);
       // Beim Tippen gehört dem Text alles ohne Cmd/Strg.

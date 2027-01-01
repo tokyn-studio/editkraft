@@ -612,3 +612,127 @@ describe("Buttons", () => {
     expect(q("#tab").innerHTML).toBe("Show more");
   });
 });
+
+describe("Nichts verlässt den Editor: Formulare, fremde Links, Downloads", () => {
+  const sentForms = vi.fn();
+  const startForms = (config: object = {}) => {
+    sentForms.mockClear();
+    render(
+      <main>
+        <form id="form" action="https://elsewhere.test/mail" onSubmit={sentForms}>
+          <input id="name" />
+          <button id="send" type="submit">
+            <i aria-hidden="true" />
+          </button>
+          <button id="toggle" type="button" onClick={onTab}>
+            <i aria-hidden="true" />
+          </button>
+        </form>
+        <form id="dialog" method="dialog" onSubmit={sentForms} />
+        <a id="logo" href="https://elsewhere.test/"><img src="/a.png" alt="" /></a>
+        <a id="tab-out" href="https://elsewhere.test/" target="_blank">x</a>
+        <a id="top" href="/about" target="_top">x</a>
+        <a id="mail" href="mailto:a@b.test">x</a>
+        <a id="pdf" href="/menu.PDF?v=2">x</a>
+        <a id="dl" href="/menu" download="">x</a>
+        <a id="page" href="#about">x</a>
+        <svg><a id="svg" href="https://elsewhere.test/"><text>x</text></a></svg>
+        <div id="host" />
+        <EditkraftSourceBridge studioOrigins={[STUDIO]} />
+      </main>,
+    );
+    // React lässt `javascript:` nicht durch – Websites mit fremdem Markup haben es.
+    const script = Object.assign(document.createElement("a"), { id: "script" });
+    script.setAttribute("href", "javascript:void(0)");
+    q("#host").append(script);
+    fromStudio(createMessage("ek:git-hello", {}));
+    configure(config);
+  };
+  const submit = (el: Element, init: object = {}) => {
+    const event = new Event("submit", { bubbles: true, cancelable: true, ...init });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  it.each([["use", { use: true }], ["bearbeiten", {}]])("%s: ein Formular wird nicht gesendet, auch nicht vom Code der Seite; das Studio erfährt warum", (_, config) => {
+    startForms(config);
+    fireEvent.click(q("#send"), { altKey: true });
+    expect(sentForms).not.toHaveBeenCalled();
+    expect(selection().message).toBe("form_blocked");
+    post.mockClear();
+    (q("#form") as HTMLFormElement).submit();
+    expect(selection().message).toBe("form_blocked");
+    // Schließt nur einen Dialog der Seite.
+    submit(q("#dialog"));
+    expect(sentForms).toHaveBeenCalledTimes(1);
+    onTab.mockClear();
+    fireEvent.click(q("#toggle"), { altKey: true });
+    expect(onTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("auch nicht in einer Web-Komponente", () => {
+    startForms({ use: true });
+    const root = q("#host").attachShadow({ mode: "open" });
+    root.innerHTML = '<form><button type="button">Send</button></form>';
+    fireEvent.click(root.querySelector("button")!, { composed: true });
+    expect(submit(root.querySelector("form")!)).toBe(true);
+    expect(selection().message).toBe("form_blocked");
+  });
+
+  it("danach gehört die Seite wieder sich selbst", () => {
+    const before = HTMLFormElement.prototype.submit;
+    startForms();
+    expect(HTMLFormElement.prototype.submit).not.toBe(before);
+    fromStudio(createMessage("ek:git-canvas", { enabled: false }));
+    expect(HTMLFormElement.prototype.submit).toBe(before);
+    submit(q("#form"));
+    expect(sentForms).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["#logo img", "leaves_site"],
+    ["#tab-out", "leaves_site"],
+    ["#top", "leaves_site"],
+    ["#mail", "leaves_site"],
+    ["#svg text", "leaves_site"],
+    ["#pdf", "download_blocked"],
+    ["#dl", "download_blocked"],
+  ])("%s → %s, mit Alt+Klick und in `use`", (selector, code) => {
+    startForms();
+    for (const use of [false, true]) {
+      configure({ use });
+      post.mockClear();
+      expect(fireEvent.click(q(selector), { altKey: !use })).toBe(false);
+      expect(selection().message).toBe(code);
+    }
+  });
+
+  it("ein einfacher Klick auf ein fremdes Logo führt auch nicht weg; Links der Site und `javascript:` bleiben frei", () => {
+    startForms();
+    expect(fireEvent.click(q("#logo"))).toBe(false);
+    expect(selection().message).toBe("leaves_site");
+    configure({ use: true });
+    for (const free of ["#page", "#script"]) expect(fireEvent.click(q(free))).toBe(true);
+  });
+
+  it("vom Code der Seite ausgelöste Wechsel, wo der Browser sie abbrechen lässt (Navigation API)", () => {
+    const navigation = new EventTarget();
+    Object.defineProperty(window, "navigation", { configurable: true, value: navigation });
+    try {
+      startForms();
+      const go = (url: string, over: object = {}) => {
+        const event = Object.assign(new Event("navigate", { cancelable: true }), { destination: { url }, downloadRequest: null, formData: null, ...over });
+        navigation.dispatchEvent(event);
+        return event.defaultPrevented ? selection().message : null;
+      };
+      expect(go("https://elsewhere.test/")).toBe("leaves_site");
+      expect(go(`${location.origin}/menu`, { downloadRequest: "" })).toBe("download_blocked");
+      expect(go(`${location.origin}/send`, { formData: new FormData() })).toBe("form_blocked");
+      expect(go(`${location.origin}/about`)).toBeNull();
+      fromStudio(createMessage("ek:git-canvas", { enabled: false }));
+      expect(go("https://elsewhere.test/")).toBeNull();
+    } finally {
+      delete (window as { navigation?: unknown }).navigation;
+    }
+  });
+});
