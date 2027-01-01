@@ -56,6 +56,8 @@ export type Session = { el: HTMLElement; list: boolean; format: Format | null };
 export type Property = EkGitSetPropertyMessage["prop"];
 
 export interface CanvasContext {
+  /** Kennung der Bridge (`ek:git-ready`), Teil jeder id. */
+  instance: string;
   post(message: GitSiteMessage): void;
   leaf(target: Element): Leaf | null;
   session(): Session | null;
@@ -151,7 +153,14 @@ function shortcutOf(event: KeyboardEvent, session: Session | null): string | nul
   return key === "y" && !event.shiftKey ? "redo" : null;
 }
 
+/** Auch in einem (offenen) Shadow Root: `target` nennt dort nur dessen Wirt. */
+const innermost = (event: Event): Element => {
+  const [inner] = event.composedPath();
+  return inner instanceof Element ? inner : document.documentElement;
+};
+
 export function createCanvas(ctx: CanvasContext): Canvas {
+  // Mit der Kennung der Bridge: eine id von vor dem Neuladen trifft nie ein anderes Element.
   const ids = new WeakMap<HTMLElement, string>();
   const byId = new Map<string, HTMLElement>();
   let count = 0;
@@ -179,7 +188,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
   const idOf = (el: HTMLElement): string => {
     let id = ids.get(el);
     if (!id) {
-      id = `n${++count}`;
+      id = `n${ctx.instance}-${++count}`;
       ids.set(el, id);
       byId.set(id, el);
     }
@@ -324,6 +333,8 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     hover = hover && refind(hover.el);
     selected = selected && refind(selected.el);
     const session = ctx.session();
+    // Die Seite hat das Element entfernt: übernehmen, was getippt ist.
+    if (session && !session.el.isConnected) return ctx.finish(true);
     if (!session) held = false;
     paint();
     const editing = session !== null && session.el === selected?.el;
@@ -507,7 +518,14 @@ export function createCanvas(ctx: CanvasContext): Canvas {
   const onComposition = (event: Event) => {
     composing = event.type === "compositionstart";
   };
-  const onInput = () => {
+  /** Die Eingabe ist zurück im Text – ab jetzt zählt ein Fokusverlust wieder. */
+  const onBack = (event: Event) => {
+    if (!held || !(event.target instanceof Node) || !ctx.session()?.el.contains(event.target)) return;
+    held = false;
+    push();
+  };
+  const onInput = (event: Event) => {
+    onBack(event);
     if (!inputTimer && ctx.session()) {
       inputTimer = setTimeout(() => {
         inputTimer = null;
@@ -526,6 +544,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     toggle(document, "mouseleave", onLeave);
     toggle(document, "compositionstart", onComposition);
     toggle(document, "compositionend", onComposition);
+    toggle(document, "focusin", onBack);
     toggle(document, "input", onInput);
     toggle(document, "selectionchange", onSelectionChange);
     toggle(window, "scroll", onMove);
@@ -570,6 +589,13 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     }
   };
 
+  const off = () => {
+    if (!on) return;
+    stop();
+    lastSelection = lastShape = "";
+    ctx.post(createGitMessage("ek:git-selection", { hover: null, selected: null, editing: false, held: false }));
+  };
+
   const byKnownId = (id: string): Found | null => {
     const el = byId.get(id);
     return el ? refind(el) : null;
@@ -592,10 +618,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     },
     configure(message) {
       if (!message.enabled) {
-        if (!on) return;
-        stop();
-        lastSelection = lastShape = "";
-        ctx.post(createGitMessage("ek:git-selection", { hover: null, selected: null, editing: false, held: false }));
+        off();
         return;
       }
       editOn = message.editOn;
@@ -713,25 +736,30 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     },
     click(event) {
       const target = event.target;
+      const inner = innermost(event);
       if (opening || !(target instanceof Element) || target.closest(`[${ctx.uiAttr}]`)) return;
       const swallow = () => {
         event.preventDefault();
         event.stopPropagation();
       };
       const session = ctx.session();
+      const link = control(inner) ?? control(target);
       // Cmd/Strg+Klick folgt dem Link – ein einfacher Klick setzt den Cursor.
-      if ((event.metaKey || event.ctrlKey) && control(target)) {
+      if ((event.metaKey || event.ctrlKey) && link) {
         swallow();
         if (session) ctx.finish(true);
-        return follow(control(target));
+        return follow(link);
       }
       if (session) {
         // Ins editierte Element (z. B. ein <a>): Cursor setzen, nicht navigieren.
-        if (session.el.contains(target)) return swallow();
+        if (session.el.contains(target)) {
+          onBack(event);
+          return swallow();
+        }
         ctx.finish(true);
       }
       const leaf = ctx.leaf(target);
-      const active = control(target) ?? target.closest(FIELD);
+      const active = link ?? inner.closest<HTMLElement>(FIELD) ?? target.closest<HTMLElement>(FIELD);
       // Menü, Akkordeon, Formular: funktioniert weiter; ein gesperrter Text darin nennt zusätzlich seinen Grund.
       // Ein Link mit gesperrtem Text nicht: die Seite wäre weg, bevor jemand den Grund liest.
       if (active && (!leaf || (leaf.locked && !active.matches("a[href]")))) {
@@ -757,8 +785,9 @@ export function createCanvas(ctx: CanvasContext): Canvas {
         event.stopPropagation();
         return true;
       };
-      // In Feldern der Seite gehören alle Tasten der Seite.
-      if (!session && target instanceof Element && target.matches(FIELD)) return false;
+      // In Feldern der Seite gehören alle Tasten der Seite – auch in Web-Komponenten, in die niemand hineinsieht.
+      const inner = innermost(event);
+      if (!session && (inner.matches(FIELD) || inner.localName.includes("-"))) return false;
       const name = shortcutOf(event, session);
       if (name) {
         // Das Studio nimmt gleich den Fokus (Linkfeld): die Sitzung bleibt offen.
@@ -832,6 +861,6 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       hover = null;
       pick(null);
     },
-    destroy: stop,
+    destroy: off,
   };
 }

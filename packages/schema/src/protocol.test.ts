@@ -158,6 +158,7 @@ describe("Git-Modus-Messages", () => {
       }),
       createMessage("ek:git-image-set", { editId: "e2", src: "blob:x" }),
       createMessage("ek:git-revert", { editId: "e1" }),
+      createMessage("ek:git-reapply", { editId: "e1" }),
       createMessage("ek:git-mark-unresolvable", { editIds: ["e1", "e2"], reason: "no-source-literal" }),
       createMessage("ek:git-get-scroll", {}),
       createMessage("ek:git-scroll", { x: 0, y: 1234.5 }),

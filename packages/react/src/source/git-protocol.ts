@@ -10,6 +10,7 @@ import type {
   EkGitListToolsMessage,
   EkGitMarkUnresolvableMessage,
   EkGitPreviewTextMessage,
+  EkGitReapplyMessage,
   EkGitRevertMessage,
   EkGitSelectMessage,
   EkGitSetPropertyMessage,
@@ -33,6 +34,7 @@ export type GitStudioMessage =
   | EkGitHelloMessage
   | EkGitImageSetMessage
   | EkGitRevertMessage
+  | EkGitReapplyMessage
   | EkGitMarkUnresolvableMessage
   | EkGitGetScrollMessage
   | EkGitSetScrollMessage
@@ -150,8 +152,9 @@ export function parseGitStudioMessage(data: unknown): GitStudioMessage | null {
       if (typeof data.editId !== "string" || typeof data.src !== "string") return null;
       return { ...envelope, type: "ek:git-image-set", editId: data.editId, src: data.src };
     case "ek:git-revert":
+    case "ek:git-reapply":
       if (typeof data.editId !== "string") return null;
-      return { ...envelope, type: "ek:git-revert", editId: data.editId };
+      return { ...envelope, type: data.type, editId: data.editId };
     case "ek:git-mark-unresolvable": {
       const { editIds, reason } = data;
       if (typeof reason !== "string" || reason.length > MAX_REASON_LENGTH) return null;

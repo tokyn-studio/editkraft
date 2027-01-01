@@ -163,8 +163,10 @@ frei von fremder UI. Ausgehandelt über `features` im `ek:git-ready`; ohne
 Einschalten gilt die bisherige Oberfläche in der Seite. Arten, Werkzeuge und
 Sperrgründe sind offene Codes, nie Sätze. Linkziel und Alt-Text ändern nur ein
 vorhandenes Attribut mit bekannter Stelle; Links ohne eigenen Text tragen sie als
-`data-ek-href` – mit `data-ek-loc` gälten sie für ältere Bridges als Text. Der nachgeladene Kern wächst auf ~26 KB
-gzip, der Einstieg für Besucher bleibt unverändert.
+`data-ek-href` – mit `data-ek-loc` gälten sie für ältere Bridges als Text. Element-ids
+tragen die Kennung der Bridge-Instanz: nach einem Neu-Einhängen träfe `n10` sonst ein
+anderes Element. Eine laufende Sitzung wird beim Verlassen übernommen, nie verworfen. Der nachgeladene Kern wächst auf ~27 KB
+gzip, der Einstieg für Besucher um ~30 Byte.
 
 ## Offene TODOs (Nicht-Ziele dieses Repos, bewusst verschoben)
 - Playwright-Browser-Smoke der Example-App (aktuell: Integrationstest + Next-Build).

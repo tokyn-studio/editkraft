@@ -20,6 +20,7 @@ const STUDIO_TYPES = [
   "ek:git-hello",
   "ek:git-image-set",
   "ek:git-revert",
+  "ek:git-reapply",
   "ek:git-mark-unresolvable",
   "ek:git-get-scroll",
   "ek:git-set-scroll",
@@ -47,6 +48,7 @@ const fixtures: unknown[] = [
   { ...env, type: "ek:git-image-set", editId: "", src: "" },
   { ...env, type: "ek:git-image-set", editId: "e1", src: "blob:x", more: 1 },
   { ...env, type: "ek:git-revert", editId: "e1" },
+  { ...env, type: "ek:git-reapply", editId: "e1", extra: 1 },
   { ...env, type: "ek:git-revert", editId: "" },
   { ...env, type: "ek:git-mark-unresolvable", editIds: ["a"], reason: "no-source-literal" },
   { ...env, type: "ek:git-mark-unresolvable", editIds: ["a", "b"], reason: "" },
@@ -106,6 +108,7 @@ const fixtures: unknown[] = [
   { ...env, type: "ek:git-image-set", editId: "e1", src: null },
   { ...env, type: "ek:git-revert" },
   { ...env, type: "ek:git-revert", editId: null },
+  { ...env, type: "ek:git-reapply", editId: null },
   { ...env, type: "ek:git-revert", editId: ["e1"] },
   { ...env, type: "ek:git-mark-unresolvable", editIds: [], reason: "r" },
   { ...env, type: "ek:git-mark-unresolvable", editIds: "a", reason: "r" },
@@ -315,7 +318,7 @@ describe("Git-Protokoll: handgeschriebene Guards ≙ Zod-Schemas", () => {
           label: "Hero",
         },
       ],
-      ["ek:git-ready", { pathname: "/a", annotated: 3, features: ["canvas"] }],
+      ["ek:git-ready", { pathname: "/a", annotated: 3, features: ["canvas"], instance: "a1b2c3d4" }],
       [
         "ek:git-selection",
         {

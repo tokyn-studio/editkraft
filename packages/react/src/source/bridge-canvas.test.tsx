@@ -32,11 +32,11 @@ const LIST = "src/team.tsx:9:12";
 
 const onButton = vi.fn();
 
-function Page() {
+function Page({ bridge = 0, title = "Welcome home" }: { bridge?: number | null; title?: string }) {
   return (
     <main data-ek-section-list="1a2b3c4d;app/page.tsx;4:6,5:6">
       <section data-ek-section="app/page.tsx:4:6" id="hero">
-        <h1 data-ek-loc="app/page.tsx:4:30">Welcome home</h1>
+        <h1 data-ek-loc="app/page.tsx:4:30">{title}</h1>
         <p id="intro" data-ek-loc="app/page.tsx:4:60">
           Some intro
         </p>
@@ -64,17 +64,18 @@ function Page() {
           ))}
         </ul>
       </section>
-      <EditkraftSourceBridge studioOrigins={[STUDIO]} />
+      {bridge !== null && <EditkraftSourceBridge key={bridge} studioOrigins={[STUDIO]} />}
     </main>
   );
 }
 
 type Options = Partial<Parameters<typeof createMessage<"ek:git-canvas">>[1]>;
 function start(options: Options = {}, structure = true) {
-  render(<Page />);
+  const view = render(<Page />);
   fromStudio(createMessage("ek:git-hello", {}));
   if (structure) fromStudio(createMessage("ek:git-structure", { enabled: true }));
   fromStudio(createMessage("ek:git-canvas", { enabled: true, editOn: "second", ...options }));
+  return view;
 }
 
 beforeEach(() => {
@@ -786,5 +787,209 @@ describe("Canvas: Linkziel und Alt-Text", () => {
     fromStudio(createMessage("ek:git-mark-unresolvable", { editIds: [sent("ek:git-text-edit")[0].editId], reason: "not_found" }));
     expect(q("#cta").textContent).toContain("Book now");
     expect(selected()).toMatchObject({ locked: "managed_elsewhere", link: { href: "/contact", locked: null } });
+  });
+});
+
+describe("Canvas: getippter Text geht nie verloren", () => {
+  /** Tippen wie im Browser: Text ändert sich, `input` folgt. */
+  const type = (el: HTMLElement, text: string) => {
+    el.textContent = text;
+    fireEvent.input(el);
+  };
+  const texts = () => sent("ek:git-text-edit").map((edit) => edit.newText);
+
+  it.each([
+    ["Klick in den Text", () => fireEvent.click(q("h1"))],
+    ["Fokus im Text", () => fireEvent.focusIn(q("h1"))],
+    ["Weitertippen, ohne dass das Studio den Fokus nahm", () => type(q("h1"), "New!")],
+  ])("gehalten und zurück per %s → der nächste Fokusverlust übernimmt", (_name, back) => {
+    start({ editOn: "click" });
+    fireEvent.click(q("h1"));
+    type(q("h1"), "New");
+    fireEvent.keyDown(q("h1"), { key: "Tab" });
+    expect(selection().held).toBe(true);
+    fireEvent.blur(q("h1"));
+    expect(texts()).toEqual([]);
+    back();
+    expect(selection()).toMatchObject({ editing: true, held: false });
+    fireEvent.blur(q("h1"));
+    expect(texts()).toHaveLength(1);
+  });
+
+  it.each(["beforeunload", "pagehide"])("die Seite wird verlassen (%s): auch eine gehaltene Sitzung wird übernommen", (event) => {
+    start({ editOn: "click" });
+    fireEvent.click(q("h1"));
+    type(q("h1"), "New");
+    action("hold");
+    window.dispatchEvent(new Event(event));
+    expect(texts()).toEqual(["New"]);
+  });
+
+  it("die Bridge verschwindet: Text übernommen, Auswahl geleert", () => {
+    const { rerender } = start({ editOn: "click" });
+    fireEvent.click(q("h1"));
+    type(q("h1"), "New");
+    rerender(<Page bridge={null} />);
+    expect(texts()).toEqual(["New"]);
+    expect(selection()).toMatchObject({ selected: null, editing: false });
+    expect(document.querySelector("[contenteditable]")).toBeNull();
+  });
+
+  it("formatierter Text ebenso", () => {
+    const { rerender } = start({ editOn: "click" });
+    fireEvent.click(q("#rich"));
+    q("#rich").append("!");
+    fireEvent.input(q("#rich"));
+    rerender(<Page bridge={null} />);
+    expect(sent("ek:git-rich-edit")).toMatchObject([{ newHtml: "Read <em>this</em> carefully!" }]);
+  });
+
+  it("Seitenwechsel im Router: gemeldet mit dem Pfad, auf dem getippt wurde", () => {
+    const { rerender } = start({ editOn: "click" });
+    const before = window.location.pathname;
+    fireEvent.click(q("h1"));
+    type(q("h1"), "New");
+    window.history.pushState({}, "", "/two");
+    try {
+      // Die neue Seite schreibt ihren Text in dasselbe Element.
+      rerender(<Page title="Second page" bridge={1} />);
+      expect(sent("ek:git-text-edit")).toMatchObject([{ pathname: before, oldText: "Welcome home", newText: "New" }]);
+      expect(q("h1").textContent).toBe("Second page");
+    } finally {
+      window.history.pushState({}, "", before);
+    }
+  });
+});
+
+describe("Canvas: neue Bridge in derselben Seite", () => {
+  it("meldet sich von selbst, mit eigener Kennung; alte ids treffen nichts mehr", () => {
+    const { rerender } = start();
+    const [first] = sent("ek:git-ready");
+    fireEvent.click(q("#intro"));
+    const old = selected().id;
+    rerender(<Page bridge={1} />);
+    const ready = sent("ek:git-ready");
+    expect(ready).toHaveLength(2);
+    expect(ready[1]).toMatchObject({ features: ["canvas"], pathname: first.pathname });
+    expect(ready[1].instance).not.toBe(first.instance);
+    fromStudio(createMessage("ek:git-hello", {}));
+    expect(sent("ek:git-ready")).toHaveLength(2);
+
+    fromStudio(createMessage("ek:git-canvas", { enabled: true }));
+    expect(outline().elements.map((element) => element.id)).not.toContain(old);
+    fromStudio(createMessage("ek:git-set-text", { id: old, text: "Elsewhere" }));
+    expect(selection().message).toBe("gone");
+    expect(sent("ek:git-text-edit")).toEqual([]);
+  });
+
+  it("auch ohne sessionStorage (im fremden iframe oft gesperrt)", () => {
+    const { rerender } = start();
+    window.sessionStorage.clear();
+    rerender(<Page bridge={1} />);
+    expect(sent("ek:git-ready")).toHaveLength(2);
+  });
+
+  it("nimmt Änderungen der vorigen Bridge zurück", () => {
+    const { rerender } = start();
+    fireEvent.click(q("h1"));
+    fromStudio(createMessage("ek:git-set-text", { id: selected().id, text: "New" }));
+    rerender(<Page bridge={1} />);
+    fromStudio(createMessage("ek:git-revert", { editId: sent("ek:git-text-edit")[0].editId }));
+    expect(q("h1").textContent).toBe("Welcome home");
+  });
+});
+
+describe("Canvas: Felder in einem Shadow Root", () => {
+  it("Tasten und Klicks darin gehören der Seite", () => {
+    start();
+    const host = document.createElement("div");
+    q("#Ada").append(host);
+    host.attachShadow({ mode: "open" }).innerHTML = "<input>";
+    const input = host.shadowRoot!.querySelector("input")!;
+    fireEvent.click(q("#Ada"));
+    expect(selected().kind).toBe("item");
+    const press = new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, composed: true, cancelable: true });
+    act(() => void input.dispatchEvent(press));
+    expect(press.defaultPrevented).toBe(false);
+    expect(sent("ek:git-list-op")).toEqual([]);
+    fireEvent.click(q("#intro"));
+    const click = new MouseEvent("click", { bubbles: true, composed: true, cancelable: true });
+    act(() => void input.dispatchEvent(click));
+    expect(click.defaultPrevented).toBe(false);
+  });
+});
+
+describe("Canvas: Vorschau und React", () => {
+  it("ein Update der Seite während der Vorschau bleibt stehen", () => {
+    const { rerender } = start({ editOn: "click" });
+    fireEvent.click(q("h1"));
+    fireEvent.keyDown(q("h1"), { key: "Escape" });
+    fromStudio(createMessage("ek:git-preview-text", { id: selected().id, text: "Suggested" }));
+    rerender(<Page title="Fresh" />);
+    expect(q("h1").textContent).toBe("Fresh");
+    fireEvent.click(q("#intro"));
+    expect(q("h1").textContent).toBe("Fresh");
+    // React kann das Element weiter aktualisieren.
+    rerender(<Page title="Fresher" />);
+    expect(q("h1").textContent).toBe("Fresher");
+  });
+});
+
+describe("ohne Canvas (altes Studio)", () => {
+  it("eine mit der Maus gezogene Markierung fällt beim Bearbeiten wie bisher zum Cursor zusammen", () => {
+    render(<Page />);
+    fromStudio(createMessage("ek:git-hello", {}));
+    const text = q("#rich").firstChild!;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 4);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    fireEvent.click(q("#rich"));
+    expect(window.getSelection()!.isCollapsed).toBe(true);
+  });
+});
+
+describe("Zurückgenommenes wieder herstellen (ek:git-reapply)", () => {
+  const revert = (editId: string) => fromStudio(createMessage("ek:git-revert", { editId }));
+  const reapply = (editId: string) => fromStudio(createMessage("ek:git-reapply", { editId }));
+
+  it("Text, Folge von Texten, formatierter Text, Linkziel – mit denselben editIds und ohne neue Meldung", () => {
+    start();
+    fireEvent.click(q("#cta"));
+    const { id } = selected();
+    fromStudio(createMessage("ek:git-set-text", { id, text: "One" }));
+    fromStudio(createMessage("ek:git-set-text", { id, text: "Two" }));
+    fromStudio(createMessage("ek:git-set-property", { id, prop: "href", value: "/contact" }));
+    fireEvent.click(q("#rich"));
+    action("edit");
+    q("#rich").append("!");
+    fireEvent.input(q("#rich"));
+    action("done");
+    const ids = [...sent("ek:git-text-edit"), ...sent("ek:git-property-edit"), ...sent("ek:git-rich-edit")].map((edit) => edit.editId);
+    expect(ids).toHaveLength(4);
+    const look = () => [q("#cta").textContent, q("#cta").getAttribute("href"), q("#rich").innerHTML];
+    for (const editId of [...ids].reverse()) revert(editId);
+    expect(look()).toEqual(["Book now", "/book", "Read <em>this</em> carefully"]);
+    for (const editId of ids) reapply(editId);
+    expect(look()).toEqual(["Two", "/contact", "Read <em>this</em> carefully!"]);
+    expect(sent("ek:git-text-edit")).toHaveLength(2);
+    // Und noch einmal zurück: nichts ging verloren.
+    for (const editId of [...ids].reverse()) revert(editId);
+    expect(look()).toEqual(["Book now", "/book", "Read <em>this</em> carefully"]);
+  });
+
+  it("zeigt das Element inzwischen etwas anderes oder ist es weg, bleibt alles, wie es ist – mit Hinweis", () => {
+    const { rerender } = start();
+    fireEvent.click(q("h1"));
+    fromStudio(createMessage("ek:git-set-text", { id: selected().id, text: "One" }));
+    const { editId } = sent("ek:git-text-edit")[0];
+    revert(editId);
+    rerender(<Page title="Fresh" />);
+    reapply(editId);
+    expect(q("h1").textContent).toBe("Fresh");
+    expect(sent("ek:git-selection").filter((message) => message.message === "gone")).toHaveLength(1);
+    reapply("unknown");
+    expect(q("h1").textContent).toBe("Fresh");
   });
 });

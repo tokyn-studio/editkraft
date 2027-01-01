@@ -131,7 +131,7 @@ export type EkGlobalUpdateMessage = z.infer<typeof ekGlobalUpdateMessage>;
 //                  ek:git-list-tools (Antwort auf ek:git-lists),
 //                  ek:git-canvas, ek:git-select, ek:git-action, ek:git-format,
 //                  ek:git-set-text, ek:git-set-property, ek:git-preview-text,
-//                  ek:git-get-outline (Canvas)
+//                  ek:git-get-outline, ek:git-reapply (Canvas)
 
 /** Studio → Site: Handshake. Die Site antwortet mit `ek:git-ready`. */
 export const ekGitHelloMessage = z.object({
@@ -148,6 +148,8 @@ export const ekGitReadyMessage = z.object({
   annotated: z.number().int().nonnegative(),
   /** Was diese Bridge zusätzlich kann (z. B. `"canvas"`, siehe `ek:git-canvas`). Ältere Bridges senden nichts. */
   features: z.array(z.string().min(1).max(40)).max(20).optional(),
+  /** Kennung dieser Bridge. Eine andere = neue Bridge: ids und `ek:git-canvas` der alten gelten nicht mehr. */
+  instance: z.string().min(1).max(40).optional(),
 });
 export type EkGitReadyMessage = z.infer<typeof ekGitReadyMessage>;
 
@@ -280,6 +282,19 @@ export const ekGitRevertMessage = z.object({
   editId: z.string(),
 });
 export type EkGitRevertMessage = z.infer<typeof ekGitRevertMessage>;
+
+/**
+ * Studio → Site (Canvas): per `ek:git-revert` Zurückgenommenes wieder zeigen – Text,
+ * formatierter Text, Linkziel, Alt-Text, Bild; nicht Listen und Sektionen. Die `editId`
+ * gilt weiter, es folgt keine neue Edit-Meldung. Zeigt das Element inzwischen etwas
+ * anderes oder ist es weg, ändert sich nichts und `ek:git-selection` nennt `gone`.
+ */
+export const ekGitReapplyMessage = z.object({
+  ...base,
+  type: z.literal("ek:git-reapply"),
+  editId: z.string(),
+});
+export type EkGitReapplyMessage = z.infer<typeof ekGitReapplyMessage>;
 
 /**
  * Studio → Site: Diese Edits lassen sich keinem Literal im Quelltext zuordnen
@@ -808,6 +823,7 @@ export const ekMessage = z.discriminatedUnion("type", [
   ekGitImagePickMessage,
   ekGitImageSetMessage,
   ekGitRevertMessage,
+  ekGitReapplyMessage,
   ekGitMarkUnresolvableMessage,
   ekGitGetScrollMessage,
   ekGitScrollMessage,

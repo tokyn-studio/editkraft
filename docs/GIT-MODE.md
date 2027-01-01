@@ -315,12 +315,17 @@ Lifecycle:
    on top), answers `ek:git-ready`, and remembers
    the Studio origin in `sessionStorage` (`editkraft:git-studio-origin`). After
    a full reload inside the iframe the bridge re-activates from there right
-   away (editing works immediately) but stays silent: `ek:git-ready` is only
-   ever sent as the answer to a hello.
+   away (editing works immediately) but stays silent: on a new page
+   `ek:git-ready` is only ever sent as the answer to a hello.
 4. `ek:git-ready` goes out **exactly once per page load** (per Studio origin
    and pathname), no matter how many hellos arrive — the Studio may repeat its
    hello until it sees the answer. A hello after a client-side route change is
-   answered again, once, with the new pathname.
+   answered again, once, with the new pathname. One exception: a bridge that
+   replaces another one **in the same page** (Fast Refresh, a remounted layout)
+   announces itself without a hello, because the Studio has stopped sending any.
+   `instance` tells them apart: with a new value, settings (`ek:git-structure`,
+   `ek:git-canvas`) have to be sent again and element ids are void. Edits of the
+   previous bridge can still be reverted.
 5. All outbound messages go to `window.parent` with that one origin as
    `targetOrigin`.
 
@@ -637,6 +642,17 @@ iframe from what the bridge reports.
   emptied text gets its previous wording back (`message: "empty_text"`). Only the
   action `cancel` discards. <kbd>Esc</kbd> goes one step back at a time: editing,
   then the selection, and only then to the Studio as `ek:git-key`.
+- **Never lost.** When the page is left or reloaded, the route changes, the element
+  is removed or the bridge is unmounted, a running edit is committed first – with
+  the pathname on which it was typed, and with the typed text even if the page has
+  already overwritten it. That needs the frame to stay in place: before the Studio
+  *removes or replaces the iframe element*, it must end the edit itself
+  (`ek:git-select { id: null }`) and wait for `editing: false`.
+- **Undo and redo.** `ek:git-revert` takes an edit back, `ek:git-reapply` shows it
+  again under the same `editId`, without a new edit message. It works for texts,
+  formatted texts, link targets, alt texts and images, not for lists and sections.
+  If the element is gone or shows something else by now, nothing changes and the
+  bridge reports `gone`.
 - **Showing a suggestion.** `ek:git-preview-text` displays a text without making it
   a change: nothing is reported, `text` in `ek:git-selection` stays the real one,
   and any other action ends the preview. Send `ek:git-set-text` to adopt it.
@@ -663,7 +679,9 @@ iframe from what the bridge reports.
   edit loses focus and is committed. A Studio *field* (link address) needs the
   focus: send the action `hold` first and focus the field once
   `ek:git-selection { held: true }` arrives. `resume`, a format command, `done` or
-  `cancel` ends the hold. Before a command that continues the edit, focus the
+  `cancel` ends the hold, and so does the focus, a click or typing back in the text.
+  While an edit is held, the bridge can't see that the Studio's field lost the focus:
+  if it moves anywhere but back into the page, send `done`. Before a command that continues the edit, focus the
   frame (`iframe.contentWindow.focus()`).
 
 `kind`, `tools`, `locked` and `message` are open sets of codes. Treat an unknown
@@ -697,7 +715,7 @@ carries `channel: "editkraft"` and `v: 1`.
 | Message | Direction | Payload | Meaning |
 | --- | --- | --- | --- |
 | `ek:git-hello` | Studio → site | — | Handshake. |
-| `ek:git-ready` | site → Studio | `pathname`, `annotated`, `features?` | Bridge active; `annotated` = number of `[data-ek-loc]` elements. Sent exactly once per page load as the answer to the first hello; again only after the pathname changed. |
+| `ek:git-ready` | site → Studio | `pathname`, `annotated`, `features?`, `instance?` | Bridge active; `annotated` = number of `[data-ek-loc]` elements. Sent exactly once per page load as the answer to the first hello; again after the pathname changed, and when a new bridge (`instance`) takes over in the same page. |
 | `ek:git-navigated` | site → Studio | `pathname` | Client-side route change inside the iframe. |
 | `ek:git-text-edit` | site → Studio | `editId`, `loc`, `pathname`, `oldText`, `newText`, `tag`, `occurrence?`, `context?`, `target?` | A text was changed inline. `target` = element id, with the canvas on. |
 | `ek:git-rich-edit` | site → Studio | `editId`, `loc`, `pathname`, `oldHtml`, `newHtml`, `oldText`, `newText`, `tag`, `occurrence?`, `context?`, `formattingChanged?`, `target?` | A formatted block was changed. |
@@ -705,6 +723,7 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-image-pick` | site → Studio | `editId`, `loc`, `pathname`, `src`, `alt` | An image was clicked; the Studio opens its picker. |
 | `ek:git-image-set` | Studio → site | `editId`, `src` | Swap the displayed image locally. |
 | `ek:git-revert` | Studio → site | `editId` | Undo that edit locally (old text / old formatted text / old image). |
+| `ek:git-reapply` | Studio → site | `editId` | Show a reverted edit again, see "Undo and redo". |
 | `ek:git-mark-unresolvable` | Studio → site | `editIds`, `reason` | These edits have no literal in the source. Undo them locally and show a "managed elsewhere" notice on their elements for the rest of the session. |
 | `ek:git-get-scroll` | Studio → site | — | Ask for the scroll position. Answered with `ek:git-scroll`. |
 | `ek:git-scroll` | site → Studio | `x`, `y` | `window.scrollX` / `window.scrollY` in CSS pixels. |
@@ -723,7 +742,7 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-set-property` | Studio → site | `id`, `prop`, `value` | Replace the target of the link around the element, or the alt text of the image. |
 | `ek:git-preview-text` | Studio → site | `id`, `text` or `null` | Show a text without changing it; `null` shows the real one again. |
 | `ek:git-get-outline` | Studio → site | — | Ask for `ek:git-outline`. |
-| `ek:git-selection` | site → Studio | `hover`, `selected`, `editing`, `held`, `previewing?`, `format?`, `message?` | What is under the pointer and what is selected. Replaces the previous one. Elements carry `id` (valid for this page load), `kind`, `tag`, `label`, `rect`, `ancestors`, `tools`, `locked`, `loc?`, for items `direction?`, and for texts and images `text?` (selection only), `link?`, `image?`. |
+| `ek:git-selection` | site → Studio | `hover`, `selected`, `editing`, `held`, `previewing?`, `format?`, `message?` | What is under the pointer and what is selected. Replaces the previous one. Elements carry `id` (valid for this bridge `instance`, never reused), `kind`, `tag`, `label`, `rect`, `ancestors`, `tools`, `locked`, `loc?`, for items `direction?`, and for texts and images `text?` (selection only), `link?`, `image?`. |
 | `ek:git-geometry` | site → Studio | `moving`, `viewport`, `hover`, `selected`, `lines?`, `nearby?` | Where they are, in CSS pixels of the page's viewport. `moving: true` once when scrolling or resizing starts, `moving: false` with the final rectangles 120 ms after it stopped. |
 | `ek:git-shortcut` | site → Studio | `shortcut` | `save`, `undo`, `redo`, `menu`, `reveal`, `link`, `tools` (<kbd>Tab</kbd>). For `link` and `tools` a running edit is already held. |
 | `ek:git-outline` | site → Studio | `pathname`, `sections`, `headings`, `elements`, `truncated` | The page's structure: after the canvas was switched on, after navigations and structure changes, and on request. |
