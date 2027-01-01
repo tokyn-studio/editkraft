@@ -637,7 +637,7 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-key` | site → Studio | `key` | <kbd>Esc</kbd> was pressed inside the page while no edit was in progress. |
 | `ek:git-structure` | Studio → site | `enabled`, `checked?` | Switch the list and section tools on or off. Off until this arrives. `checked: true`: the Studio answers `ek:git-lists`, and list tools stay hidden until it does. |
 | `ek:git-lists` | site → Studio | `lists: [{ id, listLoc, listSrc?, items }]` | The lists on the page, asking what may be changed. Sent after `checked: true`, after a navigation and when new lists appear. `items` = fingerprints of all items; at most 30 lists and 200 items per message. |
-| `ek:git-list-tools` | Studio → site | `lists: [{ id, add, items }]` | The answer: `add` per list, and per item the allowed `move` / `duplicate` / `remove`. Only these are shown. Carries no reasons, paths or source; saving is checked again. |
+| `ek:git-list-tools` | Studio → site | `lists: [{ id, add, items }]` | The answer: `add` per list, and per item the allowed `move` / `duplicate` / `remove`. Only these are shown; an item without tools that looks the same as another one in an otherwise changeable list shows a hint to change its text first. Carries no reasons, paths or source; saving is checked again. |
 | `ek:git-list-op` | site → Studio | `editId`, `listLoc`, `listSrc?`, `route`, `op`, `index`, `toIndex?`, `itemFingerprint`, `count`, `label?` | A list item was moved, duplicated, removed or added. |
 | `ek:git-section-op` | site → Studio | `editId`, `sectionLoc`, `route`, `op`, `index?`, `toIndex?`, `count`, `sectionsKey?`, `files?`, `label?` | A section was moved, hidden or shown. |
 

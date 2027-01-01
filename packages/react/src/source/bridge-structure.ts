@@ -165,6 +165,8 @@ export function createStructure(ctx: StructureContext): Structure {
   let checked = false;
   // Eintrag → erlaubte Änderungen; ohne Eintrag hier (noch) keine.
   const tools = new WeakMap<HTMLElement, ReadonlySet<ItemTool>>();
+  /** Abgelehnt, weil ein anderer Eintrag der Liste genauso aussieht: das kann der Kunde selbst lösen. */
+  const twins = new WeakSet<HTMLElement>();
   const asked = new Map<string, { items: HTMLElement[]; at: number }>();
   let askCount = 0;
   /** Zuletzt überfahrenes Element: trifft die Antwort erst dann ein, erscheinen die Werkzeuge sofort. */
@@ -217,7 +219,9 @@ export function createStructure(ctx: StructureContext): Structure {
   const itemDown = makeButton("↓", "Move item down", "item-down");
   const itemDuplicate = makeButton("Duplicate", "Duplicate item", "item-duplicate");
   const itemRemove = makeButton("Remove", "Remove item", "item-remove");
-  const itemBar = makeBar("List item", [itemUp, itemDown, itemDuplicate, itemRemove]);
+  const twinHint = document.createElement("b");
+  twinHint.textContent = "Change this item's text first, then you can move it";
+  const itemBar = makeBar("List item", [twinHint, itemUp, itemDown, itemDuplicate, itemRemove]);
 
   const addButton = makeButton("+ Add item", "Add an item to the end of this list", "item-add");
   const addBar = makeBar("List", [addButton]);
@@ -398,6 +402,7 @@ export function createStructure(ctx: StructureContext): Structure {
   };
 
   const findItem = (target: Element): HTMLElement | null => {
+    let twin: HTMLElement | null = null;
     for (let at: Element | null = target; at; at = at.parentElement) {
       if (!(at instanceof HTMLElement) || !at.hasAttribute(ITEM_ATTR) || !at.hasAttribute(LIST_ATTR)) continue;
       if (at.hasAttribute(REMOVED_ATTR)) return null;
@@ -406,11 +411,15 @@ export function createStructure(ctx: StructureContext): Structure {
       // Liste IN einem Nur-Vorschau-Eintrag: es gibt sie im Quelltext noch nicht.
       if (at.parentElement?.closest(`[${PREVIEW_ATTR}]`)) continue;
       // Hier ginge nichts (oder die Auskunft steht noch aus): gar nicht erst anbieten.
-      if (checked && !tools.get(at)?.size) continue;
+      if (checked && !tools.get(at)?.size) {
+        // Ein änderbarer Eintrag darum herum geht dem Hinweis vor.
+        if (twins.has(at)) twin = at;
+        continue;
+      }
       if (changedElsewhere(at)) continue;
       return at;
     }
-    return null;
+    return twin;
   };
 
   const listLabel = (el: HTMLElement): string | null => {
@@ -781,9 +790,10 @@ export function createStructure(ctx: StructureContext): Structure {
       offer(itemDuplicate, "duplicate", false),
       offer(itemRemove, "remove", items.length <= 1, items.length <= 1 ? "A list needs at least one item" : "Remove item"),
     ].includes(true);
+    twinHint.hidden = offered;
     const adds = offer(addButton, "add", false);
     if (itemBar.style.display === "none" && addBar.style.display === "none") ctx.raise();
-    itemBar.style.display = offered ? "flex" : "none";
+    itemBar.style.display = offered || twins.has(el) ? "flex" : "none";
     addBar.style.display = adds ? "flex" : "none";
     reposition();
   }
@@ -904,7 +914,7 @@ export function createStructure(ctx: StructureContext): Structure {
       }
     }
     for (const el of Array.from(document.querySelectorAll<HTMLElement>(`[${ITEM_ATTR}][${LIST_ATTR}]`))) {
-      if (findItem(el) === el) found.push({ kind: "item", el });
+      if (findItem(el) === el && (!checked || tools.get(el)?.size)) found.push({ kind: "item", el });
     }
     return found.sort((a, b) =>
       a.el === b.el ? 0 : a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
@@ -930,7 +940,7 @@ export function createStructure(ctx: StructureContext): Structure {
       const owner = findSection(target.el);
       if (owner) showSection(owner);
     } else showSection(target.el);
-    const bar = target.kind === "section" ? sectionBar : itemBar.style.display === "none" ? addBar : itemBar;
+    const bar = target.kind === "section" ? sectionBar : itemBar.querySelector("button:not(:disabled)") ? itemBar : addBar;
     bar.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
   };
 
@@ -1039,7 +1049,16 @@ export function createStructure(ctx: StructureContext): Structure {
         const entry = asked.get(id);
         asked.delete(id);
         if (!entry || entry.items.length !== items.length) continue;
-        entry.items.forEach((el, index) => tools.set(el, new Set<ItemTool>([...items[index]!, ...(add ? (["add"] as const) : [])])));
+        const looks = entry.items.map((el) => JSON.stringify(fingerprint(el)));
+        // Nur wenn die Liste sonst änderbar ist – sonst verspräche der Hinweis zu viel.
+        const open = items.flat().length;
+        entry.items.forEach((el, index) => {
+          const allowed: ItemTool[] = items[index]!;
+          const look = looks[index]!;
+          tools.set(el, new Set(add ? [...allowed, "add"] : allowed));
+          // `{"texts":[]…`: ohne Text (nur Bilder) gäbe es nichts zu ändern.
+          if (open && !allowed.length && look[10] !== "]" && looks.filter((other) => other === look)[1]) twins.add(el);
+        });
       }
       showLauncher();
       if (ctx.busy() || item || !hoverTarget?.isConnected) return;

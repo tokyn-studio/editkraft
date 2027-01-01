@@ -445,6 +445,43 @@ describe("Struktur: nur anbieten, was das Studio erlaubt (`checked`)", () => {
     expect(sent("ek:git-list-op")).toEqual([]);
   });
 
+  it("gleich aussehende Einträge: statt der Werkzeuge steht dort, was hilft – sonst kein Hinweis", () => {
+    const twinPage = () => <Page team={["Ada", "Bob", "Bob"]} />;
+    const hint = () => {
+      const el = Array.from(document.querySelectorAll<HTMLElement>("[data-ek-git-ui] b")).find((node) => /^Change this item's text/.test(node.textContent ?? ""))!;
+      return !el.hidden && el.parentElement!.style.display !== "none";
+    };
+    const second = () => document.querySelectorAll("li h3")[2]!;
+    const view = begin(twinPage());
+    over(second());
+    expect(hint()).toBe(false);
+    answer(false, ["move", "remove"], [], []);
+    expect(hint()).toBe(true);
+    expect(bar()).toEqual([]);
+    over(item("Ada"));
+    expect(hint()).toBe(false);
+    expect(bar()).toEqual(["item-up", "item-down", "item-remove"]);
+    view.unmount();
+
+    // Mit „Add item" stehen beide nebeneinander; die Leiste mit Hinweis bekommt keinen Tastaturfokus.
+    const withAdd = begin(twinPage());
+    answer(true, ["move"], [], []);
+    over(second());
+    expect([hint(), bar()]).toEqual([true, ["item-add"]]);
+    withAdd.unmount();
+
+    // Ganz gesperrte Liste oder anderer Grund (kein Zwilling): der Hinweis würde nicht helfen.
+    const locked = begin(twinPage());
+    answer(false, [], [], []);
+    over(second());
+    expect(hint()).toBe(false);
+    locked.unmount();
+    begin();
+    answer(false, ["move"], [], ["move"]);
+    over(item("Bob"));
+    expect([hint(), bar()]).toEqual([false, []]);
+  });
+
   it("Kopie und neuer Eintrag erben die Auskunft; Antworten zu fremden Anfragen zählen nicht", () => {
     begin();
     fromStudio(createMessage("ek:git-list-tools", { lists: [{ id: "other", add: true, items: [["move"], ["move"], ["move"]] }] }));
