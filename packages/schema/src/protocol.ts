@@ -148,7 +148,8 @@ export const ekGitReadyMessage = z.object({
   annotated: z.number().int().nonnegative(),
   /**
    * Was diese Bridge zusätzlich kann; ältere senden nichts. `canvas` (`ek:git-canvas`), `move` (`ek:git-move`),
-   * `use` / `keys` / `marked` (Felder von `ek:git-canvas`), `restore` (`ek:git-restore`).
+   * `use` / `keys` / `marked` (Felder von `ek:git-canvas`), `restore` (`ek:git-restore`),
+   * `redo` (`ek:git-reapply` auch für Listen und Sektionen).
    */
   features: z.array(z.string().min(1).max(40)).max(20).optional(),
   /** Kennung dieser Bridge. Eine andere = neue Bridge: ids und `ek:git-canvas` der alten gelten nicht mehr. */
@@ -288,8 +289,9 @@ export type EkGitRevertMessage = z.infer<typeof ekGitRevertMessage>;
 
 /**
  * Studio → Site (Canvas): per `ek:git-revert` Zurückgenommenes wieder zeigen – Text,
- * formatierter Text, Linkziel, Alt-Text, Bild; nicht Listen und Sektionen. Die `editId`
- * gilt weiter, es folgt keine neue Edit-Meldung. Zeigt das Element inzwischen etwas
+ * formatierter Text, Linkziel, Alt-Text, Bild. Die `editId` gilt weiter, es folgt keine
+ * neue Edit-Meldung. Bei Listen und Sektionen (Fähigkeit `redo`) folgt die ursprüngliche
+ * Meldung (`ek:git-list-op` / `ek:git-section-op`) noch einmal, mit derselben `editId`. Zeigt das Element inzwischen etwas
  * anderes oder ist es weg, ändert sich nichts und `ek:git-selection` nennt `gone`.
  */
 export const ekGitReapplyMessage = z.object({
@@ -568,6 +570,9 @@ export type EkGitCanvasOutlineStyle = z.infer<typeof canvasOutlineStyle>;
  *    Reihenfolge mod, alt, shift). Gemeldet als `ek:git-shortcut { shortcut: "key", key }`.
  *  - `marked`: ids, deren Lage das Studio laufend braucht (Kommentare, offene Änderungen);
  *    gezeichnet mit `outline.marked`, gemeldet als `marked` in `ek:git-geometry`.
+ *  - `stay`: eine Listen-/Sektions-Änderung ist noch nicht gespeichert; sie steht nur in
+ *    DIESEM Dokument. Links auf eine andere Seite und Neuladen werden nicht ausgeführt
+ *    (`message`: `save_first`).
  *  - `outline`: Aussehen je Zustand. Nur Farbe und Zahlen, nie CSS. `drop` = Einfügelinie
  *    beim Ziehen, `moving` = das gezogene Element.
  */
@@ -578,6 +583,7 @@ export const ekGitCanvasMessage = z.object({
   editOn: z.enum(["click", "second"]).optional(),
   reveal: z.boolean().optional(),
   use: z.boolean().optional(),
+  stay: z.boolean().optional(),
   keys: z.array(z.string().regex(/^(mod\+)?(alt\+)?(shift\+)?[^\s+A-Z]{1,20}$/)).max(40).optional(),
   marked: z.array(canvasId).max(100).optional(),
   outline: z
@@ -786,6 +792,8 @@ const canvasNode = z.object({
   /** `item` und `section`: nullbasierte Stelle unter den Geschwistern und deren Anzahl, samt offener Änderungen. */
   index: z.number().int().nonnegative().max(10_000).optional(),
   count: z.number().int().positive().max(10_000).optional(),
+  /** (Teil eines) Eintrags, den es nur in der Vorschau gibt: neu oder dupliziert, noch nicht gespeichert. */
+  unsaved: z.literal(true).optional(),
   /** Nur `selected`: gerenderte Farben (CSS-Werte), damit sich ein Werkzeug vom Untergrund abhebt. */
   colors: z.object({ text: z.string().max(100), background: z.string().max(100) }).optional(),
   /** Aktueller Text (Whitespace normalisiert); fehlt, wenn er länger als 10 000 Zeichen ist. */
@@ -802,6 +810,8 @@ export const ekGitSelectionMessage = z.object({
   type: z.literal("ek:git-selection"),
   hover: canvasNode.nullable(),
   selected: canvasNode.nullable(),
+  /** Ist `selected` Text oder Bild: der nächste Eintrag darum, den man verschieben oder ergänzen kann. */
+  item: canvasNode.optional(),
   /** `selected` wird gerade bearbeitet. */
   editing: z.boolean(),
   /** Nur bei `editing`: der Text unterscheidet sich vom Stand vor der Sitzung. Ein bloßer Klick ist noch keine Änderung. */
@@ -828,7 +838,7 @@ export type EkGitSelectionMessage = z.infer<typeof ekGitSelectionMessage>;
  * Nur dann auch `lines` (Textzeilen der Auswahl bzw. das Bild) und `nearby`
  * (Textzeilen, Bedienelemente und Bilder im sichtbaren Bereich): Werkzeuge sollen
  * sie nicht verdecken. ZEILEN statt Blöcke – eine kurze Zeile lässt Platz neben sich.
- * Ebenso `list` bei Eintrag und Sektion: Fläche aller Geschwister und deren Rechtecke
+ * Ebenso `list` bei Eintrag und Sektion (auch für `item` der Auswahl): Fläche aller Geschwister und deren Rechtecke
  * in Reihenfolge – daraus errechnet das Studio beim Ziehen die Zielstelle.
  *
  * `caret`: Cursor der laufenden Sitzung; eine Meldung ohne `lines`/`nearby`/`list` lässt
@@ -841,6 +851,8 @@ export const ekGitGeometryMessage = z.object({
   viewport: z.object({ w: z.number().finite(), h: z.number().finite() }),
   hover: canvasRect.nullable(),
   selected: canvasRect.nullable(),
+  /** Lage von `item` aus `ek:git-selection`. */
+  item: canvasRect.optional(),
   lines: z.array(canvasRect).max(100).optional(),
   nearby: z.array(z.object({ kind: canvasCode, rect: canvasRect })).max(300).optional(),
   list: z.object({ area: canvasRect, slots: z.array(canvasRect).max(200) }).optional(),

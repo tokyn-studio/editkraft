@@ -97,7 +97,8 @@ describe.each([
     // Seite gibt es nicht mehr (das Studio zeichnet sie). Pill und Textleiste für ein Studio ohne Auswahl-Modell
     // stehen noch darin – das nächste, was entfallen kann. 27 → 27,25 KB: Formulare, fremde Links und Downloads
     // verlassen den Editor nicht mehr. → 27,5 KB: Sichtbares wird gewählt, ohne dass die Seite rollt.
-    expect(result.dynamicGzip).toBeLessThan(27.5 * 1024);
+    // → 28 KB: Verschobenes überlebt Klicks auf Links, lässt sich wiederholen, und der Griff gilt auch vom Text aus.
+    expect(result.dynamicGzip).toBeLessThan(28 * 1024);
   });
 });
 

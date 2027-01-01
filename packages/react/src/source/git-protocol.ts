@@ -191,6 +191,7 @@ export function parseGitStudioMessage(data: unknown): GitStudioMessage | null {
       if (editOn !== undefined && editOn !== "click" && editOn !== "second") return null;
       if (reveal !== undefined && typeof reveal !== "boolean") return null;
       if (use !== undefined && typeof use !== "boolean") return null;
+      if (data.stay !== undefined && typeof data.stay !== "boolean") return null;
       const keys = data.keys === undefined ? undefined : listOf(data.keys, 40, (key) => (typeof key === "string" && KEYS.test(key) ? key : null));
       const marked = data.marked === undefined ? undefined : listOf(data.marked, 100, (id) => (isId(id) ? id : null));
       if (keys === null || marked === null) return null;
@@ -203,6 +204,7 @@ export function parseGitStudioMessage(data: unknown): GitStudioMessage | null {
         ...pick(data, "editOn"),
         ...pick(data, "reveal"),
         ...pick(data, "use"),
+        ...pick(data, "stay"),
         ...(keys ? { keys } : {}),
         ...(marked ? { marked } : {}),
         ...(outline ? { outline } : {}),

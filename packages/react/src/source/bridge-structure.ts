@@ -94,8 +94,11 @@ export interface Structure {
   /**
    * Nimmt die Vorschau einer Operation zurück – samt allen späteren desselben
    * Containers, deren Positionen auf ihr aufbauen. false = keine Struktur-Operation.
+   * `again`: lässt sich mit `reapply` wiederholen, solange nichts anderes geändert wird.
    */
-  revert(editId: string): boolean;
+  revert(editId: string, again?: boolean): boolean;
+  /** Führt Zurückgenommenes noch einmal aus und meldet es erneut. false = hier nicht bekannt. */
+  reapply(editId: string): boolean;
   /** Wie `revert`; die Liste/Sektion bietet danach keine Werkzeuge mehr an, nur den Grund. */
   lock(editId: string): boolean;
   /** Reihenfolge zweier Elemente im QUELLTEXT-Stand (ohne lokale Verschiebungen). */
@@ -122,10 +125,13 @@ type Undo = {
   container: HTMLElement;
   lockKey: string;
   undo: () => void;
+  /** Dieselbe Änderung noch einmal am DOM. */
+  redo: () => void;
+  message: GitSiteMessage;
   /** Nur Listen: der betroffene Eintrag und seine Texte zum Zeitpunkt der Operation. */
   source?: { el: HTMLElement; texts: string };
 };
-type Step = Pick<Undo, "el" | "undo">;
+type Step = Pick<Undo, "el" | "undo" | "redo">;
 type SectionInfo = { loc: string; key: string; host: boolean };
 type ItemTool = "move" | "duplicate" | "remove" | "add";
 
@@ -187,6 +193,8 @@ function headingText(root: Element, text: (el: Node) => string): string | null {
 
 export function createStructure(ctx: StructureContext): Structure {
   const undos = new Map<string, Undo>();
+  /** Zurückgenommenes; `children` = Stand danach. Nur auf genau dem lässt es sich wiederholen. */
+  const undone = new Map<string, { record: Undo; children: ChildNode[] }>();
   // Kinder eines Containers vor der ersten lokalen Operation (= Reihenfolge im Quelltext).
   const sourceChildren = new Map<HTMLElement, ChildNode[]>();
   // Beobachtet Container mit offener Vorschau: rendert die Seite sie neu, gilt die Vorschau nicht mehr.
@@ -473,10 +481,19 @@ export function createStructure(ctx: StructureContext): Structure {
     ctx.changed();
   };
 
-  const flash = (el: HTMLElement) => {
+  /** Neues in die Mitte: darunter bleibt Platz für das nächste »Add item«. */
+  const flash = (el: HTMLElement, block?: ScrollLogicalPosition) => {
     el.setAttribute(FLASH_ATTR, "");
     setTimeout(() => el.removeAttribute(FLASH_ATTR), 700);
-    show(el);
+    show(el, block);
+  };
+
+  const commit = (el: HTMLElement, step: Omit<Undo, "container" | "message">, message: Extract<GitSiteMessage, { editId: string }>) => {
+    const container = el.parentElement!;
+    undone.clear();
+    undos.set(message.editId, { ...step, container, message });
+    own(container);
+    ctx.post(message);
   };
 
   const sendListOp = (
@@ -490,11 +507,11 @@ export function createStructure(ctx: StructureContext): Structure {
     const editId = ctx.newEditId();
     const listLoc = el.getAttribute(LIST_ATTR) ?? "";
     const itemFingerprint = fingerprint(el);
-    undos.set(editId, { ...step, container: el.parentElement!, lockKey: listLoc, source: { el, texts: JSON.stringify(itemFingerprint.texts) } });
-    own(el.parentElement!);
     const src = el.getAttribute(LIST_SRC_ATTR);
     const label = listLabel(el);
-    ctx.post(
+    commit(
+      el,
+      { ...step, lockKey: listLoc, source: { el, texts: JSON.stringify(itemFingerprint.texts) } },
       createGitMessage("ek:git-list-op", {
         editId,
         listLoc,
@@ -526,9 +543,10 @@ export function createStructure(ctx: StructureContext): Structure {
     if (index < 0 || !other || !parent) return false;
     if (other === el) return true;
     const before = el.nextSibling;
+    const redo = () => void parent.insertBefore(el, toIndex < index ? other : other.nextSibling);
     remember(parent);
-    parent.insertBefore(el, toIndex < index ? other : other.nextSibling);
-    (kind === "item" ? sendListOp : sendSectionOp)(el, "move", index, all.length, { el, undo: putBack(el, parent, before) }, toIndex);
+    redo();
+    (kind === "item" ? sendListOp : sendSectionOp)(el, "move", index, all.length, { el, undo: putBack(el, parent, before), redo }, toIndex);
     flash(el);
     return true;
   };
@@ -539,10 +557,11 @@ export function createStructure(ctx: StructureContext): Structure {
     const parent = el.parentElement;
     if (index < 0 || !parent) return;
     const clone = clonePreview(el, false);
+    const redo = () => void parent.insertBefore(clone, el.nextSibling);
     remember(parent);
-    parent.insertBefore(clone, el.nextSibling);
-    sendListOp(el, "duplicate", index, items.length, { el: clone, undo: () => clone.remove() });
-    flash(clone);
+    redo();
+    sendListOp(el, "duplicate", index, items.length, { el: clone, undo: () => clone.remove(), redo });
+    flash(clone, "center");
     return clone;
   };
 
@@ -556,8 +575,9 @@ export function createStructure(ctx: StructureContext): Structure {
     }
     remember(el.parentElement!);
     // Erst melden, dann ausblenden: danach zählt der Eintrag nicht mehr zur Liste.
-    sendListOp(el, "remove", index, items.length, { el, undo: () => el.removeAttribute(REMOVED_ATTR) });
-    el.setAttribute(REMOVED_ATTR, "");
+    const redo = () => el.setAttribute(REMOVED_ATTR, "");
+    sendListOp(el, "remove", index, items.length, { el, undo: () => el.removeAttribute(REMOVED_ATTR), redo });
+    redo();
   };
 
   const addItem = (el: HTMLElement): HTMLElement | void => {
@@ -566,10 +586,11 @@ export function createStructure(ctx: StructureContext): Structure {
     const parent = template?.parentElement;
     if (!template || !parent) return;
     const clone = clonePreview(template, true);
+    const redo = () => void parent.insertBefore(clone, template.nextSibling);
     remember(parent);
-    parent.insertBefore(clone, template.nextSibling);
-    sendListOp(template, "add", items.length - 1, items.length, { el: clone, undo: () => clone.remove() });
-    flash(clone);
+    redo();
+    sendListOp(template, "add", items.length - 1, items.length, { el: clone, undo: () => clone.remove(), redo });
+    flash(clone, "center");
     return clone;
   };
 
@@ -579,11 +600,11 @@ export function createStructure(ctx: StructureContext): Structure {
     const info = sections.get(el);
     if (!info) return;
     const editId = ctx.newEditId();
-    undos.set(editId, { ...step, container: el.parentElement!, lockKey: info.loc });
-    own(el.parentElement!);
     const label = sectionLabel(el);
     const files = sectionFiles(el);
-    ctx.post(
+    commit(
+      el,
+      { ...step, lockKey: info.loc },
       createGitMessage("ek:git-section-op", {
         editId,
         sectionLoc: info.loc,
@@ -619,9 +640,11 @@ export function createStructure(ctx: StructureContext): Structure {
     const hadAttr = el.hasAttribute("hidden");
     const previous = hiddenState.get(el);
     const ghost = el.getAttribute(GHOST_ATTR);
-    applyHidden(el, !wasHidden);
+    const redo = () => applyHidden(el, !wasHidden);
+    redo();
     sendSectionOp(el, wasHidden ? "show" : "hide", all.indexOf(el), all.length, {
       el,
+      redo,
       undo: () => {
         if (previous === undefined) hiddenState.delete(el);
         else hiddenState.set(el, previous);
@@ -657,7 +680,7 @@ export function createStructure(ctx: StructureContext): Structure {
   };
 
   /** Nimmt die Operation und alle späteren desselben Containers zurück (neueste zuerst). */
-  const revert = (editId: string): Undo | null => {
+  const revert = (editId: string, again = false): Undo | null => {
     const record = undos.get(editId);
     if (!record) return null;
     const ids = Array.from(undos.keys());
@@ -667,6 +690,7 @@ export function createStructure(ctx: StructureContext): Structure {
       undos.delete(id);
       try {
         step.undo();
+        if (again) undone.set(id, { record: step, children: Array.from(step.container.childNodes) });
       } catch {
         // Knoten inzwischen von der Seite ersetzt – es gibt nichts mehr zurückzunehmen
       }
@@ -675,6 +699,29 @@ export function createStructure(ctx: StructureContext): Structure {
       forget(record.container);
     } else own(record.container);
     return record;
+  };
+
+  const reapply = (editId: string): boolean => {
+    const last = undone.get(editId);
+    if (!last) return false;
+    undone.delete(editId);
+    const { record, children } = last;
+    const { container, source } = record;
+    const same =
+      container.isConnected &&
+      children.length === container.childNodes.length &&
+      children.every((node, index) => node === container.childNodes[index]) &&
+      (!source || JSON.stringify(fingerprint(source.el).texts) === source.texts);
+    if (!same) ctx.notice("gone");
+    else {
+      remember(container);
+      record.redo();
+      undos.set(editId, record);
+      own(container);
+      ctx.post(record.message);
+      if (!record.el.hasAttribute(REMOVED_ATTR)) flash(record.el);
+    }
+    return true;
   };
 
   const describe = (el: HTMLElement, kind: "item" | "section"): { tools: string[]; locked: string | null } => {
@@ -758,7 +805,8 @@ export function createStructure(ctx: StructureContext): Structure {
       scan();
       ctx.changed();
     },
-    revert: (editId) => revert(editId) !== null,
+    revert: (editId, again) => revert(editId, again) !== null,
+    reapply,
     lock(editId) {
       const record = revert(editId);
       if (!record) return false;

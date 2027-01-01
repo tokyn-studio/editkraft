@@ -12,7 +12,7 @@ import type {
   EkGitSetPropertyMessage,
   EkGitSetTextMessage,
 } from "@editkraft/schema";
-import { CANVAS_ATTR, REVEAL_ATTR, show, type Structure } from "./bridge-structure";
+import { CANVAS_ATTR, PREVIEW_ATTR, REVEAL_ATTR, show, type Structure } from "./bridge-structure";
 import { createGitMessage, type GitSiteMessage } from "./git-protocol";
 
 /**
@@ -148,23 +148,25 @@ function caretOf(el: HTMLElement): EkGitCanvasRect | null {
 
 const FILE = /\.(pdf|zip|rar|7z|docx?|xlsx?|pptx?|csv|ics|vcf|epub|mp[34]|dmg|exe)$/i;
 
-/** Warum ein Ziel im Editor nicht geöffnet wird: die Vorschau wäre weg. null = Seite dieser Site. */
-function blocked(href: string, download: boolean): string | null {
+/** Warum ein Ziel im Editor nicht geöffnet wird: die Vorschau wäre weg. null = Seite dieser Site. `stay`: auch die nicht. */
+function blocked(href: string, download: boolean, stay: boolean): string | null {
   try {
     const url = new URL(href, document.baseURI);
     if (url.protocol === "javascript:") return null;
-    return url.origin !== location.origin ? "leaves_site" : download || FILE.test(url.pathname) ? "download_blocked" : null;
+    if (url.origin !== location.origin) return "leaves_site";
+    if (download || FILE.test(url.pathname)) return "download_blocked";
+    return stay && !(url.hash && url.pathname + url.search === location.pathname + location.search) ? "save_first" : null;
   } catch {
     return null;
   }
 }
 
 /** Dasselbe für den Link unter einem Klick, auch in SVG und Web-Komponenten. */
-function blockedLink(event: Event): string | null {
+function blockedLink(event: Event, stay: boolean): string | null {
   const link = event.composedPath().find((node): node is Element => node instanceof Element && /^(a|area)$/.test(node.localName));
   const href = link?.getAttribute("href") ?? link?.getAttribute("xlink:href");
   if (!link || !href) return null;
-  return /^_(top|parent)$/i.test(link.getAttribute("target") ?? "") ? "leaves_site" : blocked(href, link.hasAttribute("download"));
+  return /^_(top|parent)$/i.test(link.getAttribute("target") ?? "") ? "leaves_site" : blocked(href, link.hasAttribute("download"), stay);
 }
 
 /**
@@ -244,6 +246,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
   let editOn: EkGitCanvasMessage["editOn"];
   let reveal = false;
   let using = false;
+  let stay = false;
   let keys: string[] = [];
   let marked: { id: string; el: HTMLElement }[] = [];
   /** Einfügelinie (`ek:git-move` mit `preview`). */
@@ -375,6 +378,14 @@ export function createCanvas(ctx: CanvasContext): Canvas {
   const siblings = ({ el, kind }: Found): HTMLElement[] =>
     isOuter(kind) ? (ctx.structure()?.siblings(el, kind) ?? []) : [];
 
+  /** Der nächste Eintrag um einen Text oder ein Bild, mit dem etwas geht. */
+  const hostOf = (found: Found | null): Found | null => {
+    for (const outer of found && !isOuter(found.kind) ? around(found.el) : []) {
+      if (outer.kind === "item" && describe(outer.el, "item").tools[0]) return { ...outer, locked: null };
+    }
+    return null;
+  };
+
   const directionOf = ([a, b]: EkGitCanvasRect[]): "row" | "column" =>
     a && b && Math.abs(b.x - a.x) > Math.abs(b.y - a.y) ? "row" : "column";
 
@@ -408,6 +419,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       ...(loc && loc.length <= MAX_LOC ? { loc } : {}),
       ...(leaf ? {} : { direction: directionOf(all.slice(0, 2).map(rectOf)) }),
       ...(index >= 0 ? { index, count: all.length } : {}),
+      ...(el.closest(`[${PREVIEW_ATTR}]`) ? { unsaved: true as const } : {}),
       ...(full ? { colors: colorsOf(el) } : {}),
       ...(text !== null && text.length <= MAX_TEXT ? { text } : {}),
       ...(link ? { link: { href: clip(link.getAttribute("href")!, MAX_URL), locked: ctx.propertyLock(link, "href"), source: full ? ctx.propertySource(link, "href") : undefined } } : {}),
@@ -448,10 +460,12 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     if (!session) held = false;
     paint();
     const editing = session !== null && session.el === selected?.el;
+    const host = hostOf(selected);
     const next = createGitMessage("ek:git-selection", {
       // Liegt der Zeiger auf der Auswahl, genügt diese.
       hover: hover && hover.el !== selected?.el ? node(hover, false) : null,
       selected: selected && node(selected, true),
+      ...(host ? { item: node(host, false) } : {}),
       editing,
       ...(editing ? { dirty: session.dirty } : {}),
       held,
@@ -464,17 +478,17 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     // Ein Hinweis gilt dem letzten Befehl – auch derselbe noch einmal.
     if (json !== lastSelection || message) ctx.post(next);
     lastSelection = json;
-    lastGeometry = JSON.stringify([next.hover?.rect ?? null, next.selected?.rect ?? null]);
+    lastGeometry = JSON.stringify([next.hover?.rect ?? null, next.selected?.rect ?? null, host && rectOf(host.el)]);
     watch();
     // Andere Auswahl oder anderer Umbruch: Zeilen und Nachbarn neu melden.
-    const shape = selected ? JSON.stringify([next.selected!.id, next.selected!.text, next.selected!.index, next.selected!.count, next.previewing]) : "";
+    const shape = selected ? JSON.stringify([next.selected!.id, next.selected!.text, next.selected!.index, next.selected!.count, next.previewing, next.item?.id, next.item?.index, next.item?.count]) : "";
     if (shape !== lastShape && selected && !moving) sendGeometry(true);
     lastShape = shape;
   };
 
   const layout = (found: Found) => {
     const { el, kind } = found;
-    const slots = siblings(found).slice(0, MAX_SLOTS).map(rectOf);
+    const slots = siblings(hostOf(found) ?? found).slice(0, MAX_SLOTS).map(rectOf);
     const leaf = !isOuter(kind);
     const range = document.createRange();
     range.selectNodeContents(el);
@@ -503,20 +517,22 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       hover: hover && hover.el !== selected?.el ? rectOf(hover.el) : null,
       selected: selected && rectOf(selected.el),
     };
+    const host = hostOf(selected);
+    const item = host && rectOf(host.el);
     const session = ctx.session();
     const caret = session && caretOf(session.el);
     const extra = {
       ...(caret ? { caret } : {}),
       ...(marked.length ? { marked: marked.filter(({ el }) => el.isConnected).map(({ id, el }) => ({ id, rect: rectOf(el) })) } : {}),
     };
-    const [json, more] = [JSON.stringify([rects.hover, rects.selected]), JSON.stringify(extra)];
+    const [json, more] = [JSON.stringify([rects.hover, rects.selected, item]), JSON.stringify(extra)];
     const moved = force || json !== lastGeometry;
     if (!moved && more === lastExtra) return;
     lastGeometry = json;
     lastExtra = more;
     // Nur der Cursor wandert: Zeilen und Nachbarn gelten weiter – sie neu zu messen kostet auf langen Seiten.
     ctx.post(
-      createGitMessage("ek:git-geometry", { moving, viewport: { w: window.innerWidth, h: window.innerHeight }, ...rects, ...extra, ...(moved && selected && !moving ? layout(selected) : {}) }),
+      createGitMessage("ek:git-geometry", { moving, viewport: { w: window.innerWidth, h: window.innerHeight }, ...rects, ...(item ? { item } : {}), ...extra, ...(moved && selected && !moving ? layout(selected) : {}) }),
     );
   };
 
@@ -732,8 +748,9 @@ export function createCanvas(ctx: CanvasContext): Canvas {
   };
   /** Wechsel durch den Code der Seite (`location.href = …`). Neuladen durch das Studio meldet der Browser hier nicht. */
   const onNavigate = (event: Event) => {
-    const { destination, downloadRequest, formData } = event as Event & { destination: { url: string }; downloadRequest: unknown; formData: unknown };
-    const code = blocked(destination.url, downloadRequest != null) ?? (formData ? "form_blocked" : null);
+    const { destination, downloadRequest, formData } = event as Event & { destination: { url: string; sameDocument?: boolean }; downloadRequest: unknown; formData: unknown };
+    // Im selben Dokument bleibt die Änderung offen; abgebrochen hätte der Router die Seite trotzdem schon getauscht.
+    const code = blocked(destination.url, downloadRequest != null, stay && !destination.sameDocument) ?? (formData ? "form_blocked" : null);
     if (code && event.cancelable) block(event, code);
   };
   const nativeSubmit = HTMLFormElement.prototype.submit;
@@ -828,7 +845,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
     selected = null;
     moving = false;
     composing = false;
-    using = false;
+    using = stay = false;
     marked = [];
     endDrop();
     unlend();
@@ -909,6 +926,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
         state("moving", 2, "dashed") +
         `[${CANVAS_ATTR}="moving"]{opacity:.5!important}`;
       using = message.use ?? false;
+      stay = message.stay ?? false;
       if (using) {
         ctx.finish(true);
         hover = null;
@@ -1036,7 +1054,7 @@ export function createCanvas(ctx: CanvasContext): Canvas {
       };
       /** Der Klick gehört der Seite – außer er führt aus ihr heraus. */
       const pass = () => {
-        const code = blockedLink(event);
+        const code = blockedLink(event, stay);
         if (code) block(event, code);
       };
       if (opening || using) return pass();

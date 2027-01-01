@@ -114,7 +114,7 @@ afterEach(() => {
 describe("Verschieben an eine Stelle", () => {
   it("meldet die Fähigkeiten", () => {
     start();
-    expect(sent("ek:git-ready")[0].features).toEqual(["canvas", "move", "use", "keys", "marked", "restore"]);
+    expect(sent("ek:git-ready")[0].features).toEqual(["canvas", "move", "use", "keys", "marked", "restore", "redo"]);
   });
 
   it("nennt Stelle, Anzahl, Fläche und Plätze der Liste", () => {
@@ -822,5 +822,168 @@ describe("Zeiger nach einem Umbau", () => {
     expect(selection().hover).toBeNull();
     fireEvent.mouseOver(q("#Ada"), { clientX: 50, clientY: 60 });
     expect(selection().hover).toBeNull();
+  });
+});
+
+describe("Offene Listen-/Sektions-Änderungen: nichts wirft sie weg", () => {
+  const away = (attributes: Record<string, string>) => {
+    const link = document.createElement("a");
+    for (const [name, value] of Object.entries({ href: "/prices", ...attributes })) link.setAttribute(name, value);
+    link.append(document.createElement("i"));
+    document.body.append(link);
+    return link;
+  };
+  /** Kommt der Klick beim Link an, folgt ihm der Browser. */
+  const followed = (el: HTMLElement, init: MouseEventInit = {}) => {
+    const reached = vi.fn();
+    const listener = (event: Event) => {
+      if (!event.defaultPrevented) reached();
+      event.preventDefault();
+    };
+    el.addEventListener("click", listener);
+    fireEvent.click(el, init);
+    el.removeEventListener("click", listener);
+    return reached.mock.calls.length > 0;
+  };
+
+  it.each([["Klick auf ein Logo", {}], ["Cmd+Klick", { metaKey: true }], ["Alt+Klick", { altKey: true }]])("%s: die Seite bleibt, das Studio erfährt warum", (_, init) => {
+    start({ stay: true });
+    const link = away({});
+    expect(followed(link, init)).toBe(false);
+    expect(selection().message).toBe("save_first");
+    link.remove();
+  });
+
+  it("Sprünge in derselben Seite gehen; ohne offene Änderung auch andere Seiten", () => {
+    start({ stay: true });
+    const jump = away({ href: "#more" });
+    expect(followed(jump)).toBe(true);
+    jump.remove();
+    configure();
+    const link = away({});
+    expect(followed(link)).toBe(true);
+    link.remove();
+  });
+
+  it("auch ein Wechsel oder Neuladen durch den Code der Seite (Navigation API)", () => {
+    const navigation = new EventTarget();
+    Object.defineProperty(window, "navigation", { value: navigation, configurable: true });
+    const go = (url: string, over: object = {}) => {
+      const event = Object.assign(new Event("navigate", { cancelable: true }), { destination: { url: new URL(url, location.href).href, sameDocument: false, ...over }, downloadRequest: null, formData: null });
+      act(() => void navigation.dispatchEvent(event));
+      return !event.defaultPrevented;
+    };
+    start({ stay: true });
+    expect(go("/prices")).toBe(false);
+    expect(go(location.href)).toBe(false);
+    // Im selben Dokument (Router, Anker): das Studio behält die Änderung und sagt es.
+    expect(go("/prices", { sameDocument: true })).toBe(true);
+    configure();
+    expect(go("/prices")).toBe(true);
+    cleanup();
+    delete (window as unknown as Record<string, unknown>).navigation;
+  });
+});
+
+describe("Text oder Bild in einem Eintrag: der Eintrag ist mit dabei", () => {
+  it("nennt den nächsten Eintrag, seine Lage und die Plätze der Liste", () => {
+    start();
+    ["Ada", "Bob", "Cyd", "Dan"].forEach((id, i) => box(q(`#${id}`), 10, i * 50, 100, 40));
+    fireEvent.click(q("#Cyd h3"));
+    expect(selected().kind).toBe("text");
+    expect(selection().item).toMatchObject({ kind: "item", label: "Cyd", index: 2, count: 4, direction: "column" });
+    expect(selection().item!.tools).toEqual(expect.arrayContaining(["move", "add"]));
+    expect(geometry().item).toEqual({ x: 10, y: 100, w: 100, h: 40 });
+    expect(geometry().list!.slots).toHaveLength(4);
+    move(0, undefined, selection().item!.id);
+    expect(names()).toEqual(["Cyd", "Ada", "Bob", "Dan"]);
+    fireEvent.click(q("h1"));
+    expect(selection().item).toBeUndefined();
+    expect(geometry().item).toBeUndefined();
+  });
+
+  it("ein neuer Eintrag sagt, dass er noch nicht gespeichert ist – auch sein Text", () => {
+    start();
+    fireEvent.click(q("#Ada"));
+    expect(selected().unsaved).toBeUndefined();
+    fromStudio(createMessage("ek:git-action", { id: selected().id, action: "add" }));
+    expect(selected()).toMatchObject({ kind: "item", unsaved: true });
+    fireEvent.click(q("li[data-ek-git-preview] h3"));
+    expect(selected()).toMatchObject({ kind: "text", locked: "unsaved_item", unsaved: true });
+  });
+});
+
+describe("Wiederholen von Listen und Sektionen (`ek:git-reapply`)", () => {
+  const act_ = (action: "add" | "duplicate" | "remove" | "hide") => fromStudio(createMessage("ek:git-action", { id: selected().id, action }));
+  const last = () => post.mock.calls.map(([m]) => m).filter((m) => /-(list|section)-op$/.test(m.type)).at(-1);
+  const undo = (editId: string) => fromStudio(createMessage("ek:git-revert", { editId }));
+  const redo = (editId: string) => (post.mockClear(), fromStudio(createMessage("ek:git-reapply", { editId })));
+  const said = () => sent("ek:git-selection").some((message) => message.message === "gone");
+
+  it("verschieben, hinzufügen, duplizieren, entfernen: dieselbe Meldung noch einmal, dieselbe Reihenfolge", () => {
+    start();
+    const states = [names()];
+    const ops: { editId: string }[] = [];
+    const step = (run: () => void) => {
+      fireEvent.click(q("#Bob"));
+      run();
+      ops.push(last());
+      states.push(Array.from(document.querySelectorAll("li:not([data-ek-git-removed]) h3")).map((el) => el.textContent));
+    };
+    const shown = () => Array.from(document.querySelectorAll("li:not([data-ek-git-removed]) h3")).map((el) => el.textContent);
+    step(() => move(3));
+    step(() => act_("add"));
+    step(() => act_("duplicate"));
+    step(() => act_("remove"));
+    // Kopie statt Original: dieselben Namen wie davor.
+    expect(new Set(states.map(String)).size).toBe(4);
+    for (let i = 3; i >= 0; i--) {
+      undo(ops[i]!.editId);
+      expect(shown()).toEqual(states[i]);
+    }
+    for (let i = 0; i < 4; i++) {
+      redo(ops[i]!.editId);
+      expect(shown()).toEqual(states[i + 1]);
+      expect(last()).toEqual(ops[i]);
+    }
+    undo(ops[3]!.editId);
+    expect(shown()).toEqual(states[3]);
+  });
+
+  it("eine ausgeblendete Sektion", () => {
+    start();
+    fireEvent.click(q("#team"));
+    act_("hide");
+    const op = last();
+    undo(op.editId);
+    expect(q("#team").hasAttribute("data-ek-git-ghost")).toBe(false);
+    redo(op.editId);
+    expect(q("#team").hasAttribute("data-ek-git-ghost")).toBe(true);
+    expect(last()).toEqual(op);
+  });
+
+  it("passt der Stand nicht mehr (andere Änderung, Liste neu aufgebaut), geschieht nichts und die Seite sagt es", () => {
+    const view = start();
+    fireEvent.click(q("#Ada"));
+    move(3);
+    const first = last();
+    undo(first.editId);
+    fireEvent.click(q("#Dan"));
+    move(0);
+    const second = last();
+    redo(first.editId);
+    expect(names()).toEqual(["Dan", "Ada", "Bob", "Cyd"]);
+    expect(said()).toBe(true);
+    undo(second.editId);
+    fireEvent.click(q("#Bob"));
+    move(0);
+    const third = last();
+    undo(third.editId);
+    q("#Cyd").remove();
+    redo(third.editId);
+    expect(names()).toEqual(["Ada", "Bob", "Dan"]);
+    expect(said()).toBe(true);
+    document.querySelector("ul")!.append(document.createElement("i"));
+    view.unmount();
   });
 });

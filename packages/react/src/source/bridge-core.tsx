@@ -1951,7 +1951,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     if (shared.ready?.origin === origin && shared.ready.pathname === lastPath) return;
     shared.ready = { origin, pathname: lastPath };
     const annotated = document.querySelectorAll(`[${LOC_ATTR}]`).length;
-    post(createGitMessage("ek:git-ready", { pathname: lastPath, annotated, features: ["canvas", "move", "use", "keys", "marked", "restore"], instance }));
+    post(createGitMessage("ek:git-ready", { pathname: lastPath, annotated, features: ["canvas", "move", "use", "keys", "marked", "restore", "redo"], instance }));
   };
 
   const activate = (origin: string, solicited: boolean) => {
@@ -2239,10 +2239,10 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     } else if (message.type === "ek:git-list-tools") {
       structure?.allow(message.lists);
     } else if (message.type === "ek:git-revert") {
-      if (!structure?.revert(message.editId)) undoEdit(message.editId);
+      if (!structure?.revert(message.editId, true)) undoEdit(message.editId);
       canvas?.refresh();
     } else if (message.type === "ek:git-reapply") {
-      reapply(message.editId);
+      if (!structure?.reapply(message.editId)) reapply(message.editId);
       canvas?.refresh();
     } else if (message.type === "ek:git-canvas") {
       if (!canvas && !message.enabled) return;

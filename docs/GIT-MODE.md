@@ -679,9 +679,15 @@ has no bars of its own for them.
   (`ek:git-select { id: null }`) and wait for `editing: false`.
 - **Undo and redo.** `ek:git-revert` takes an edit back, `ek:git-reapply` shows it
   again under the same `editId`, without a new edit message. It works for texts,
-  formatted texts, link targets, alt texts and images, not for lists and sections.
-  If the element is gone or shows something else by now, nothing changes and the
+  formatted texts, link targets, alt texts and images. With the ability `redo` also
+  for lists and sections: the bridge repeats the change and sends the original
+  `ek:git-list-op` or `ek:git-section-op` once more, as long as nothing else was
+  changed in between. If the element is gone or shows something else by now, nothing changes and the
   bridge reports `gone`.
+- **Unsaved lists and sections exist only in this document.** While there are any, send
+  `stay: true` in `ek:git-canvas`: links to another page and reloads started by the page
+  are not carried out (`message: "save_first"`). Jumps within the page still work. A route
+  change by the page's own code can't be stopped; the Studio is told with `ek:git-navigated`.
 - **Showing a suggestion.** `ek:git-preview-text` displays a text without making it
   a change: nothing is reported, `text` in `ek:git-selection` stays the real one,
   and any other action ends the preview. Send `ek:git-set-text` to adopt it.
@@ -779,7 +785,7 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-list-tools` | Studio → site | `lists: [{ id, add, items }]` | The answer: `add` per list, and per item the allowed `move` / `duplicate` / `remove`. Only these are offered; an item without tools that looks the same as another one in an otherwise changeable list is `locked: "twin"`. Carries no reasons, paths or source; saving is checked again. |
 | `ek:git-list-op` | site → Studio | `editId`, `listLoc`, `listSrc?`, `route`, `op`, `index`, `toIndex?`, `itemFingerprint`, `count`, `label?` | A list item was moved, duplicated, removed or added. |
 | `ek:git-section-op` | site → Studio | `editId`, `sectionLoc`, `route`, `op`, `index?`, `toIndex?`, `count`, `sectionsKey?`, `files?`, `label?` | A section was moved, hidden or shown. |
-| `ek:git-canvas` | Studio → site | `enabled`, `editOn?`, `reveal?`, `use?`, `keys?`, `marked?`, `outline?` | Switch the canvas on or off and configure it. `reveal: true` outlines everything that can be edited, and what is locked with its own look. |
+| `ek:git-canvas` | Studio → site | `enabled`, `editOn?`, `reveal?`, `use?`, `stay?`, `keys?`, `marked?`, `outline?` | Switch the canvas on or off and configure it. `reveal: true` outlines everything that can be edited, and what is locked with its own look. |
 | `ek:git-select` | Studio → site | `id` or `null`, `scroll?`, `focus?` | Select an element, or clear the selection. `focus: true` also moves the keyboard focus to it. |
 | `ek:git-move` | Studio → site | `id`, `toIndex` or `null`, `preview?` | Move an item or section to this place, or only show where it would land. |
 | `ek:git-restore` | Studio → site | `edits: [{ editId, loc, oldText, newText }]` | Show unsaved plain texts again after a reload. |
@@ -790,8 +796,8 @@ carries `channel: "editkraft"` and `v: 1`.
 | `ek:git-set-property` | Studio → site | `id`, `prop`, `value` | Replace the target of the link around the element, or the alt text of the image. |
 | `ek:git-preview-text` | Studio → site | `id`, `text` or `null` | Show a text without changing it; `null` shows the real one again. |
 | `ek:git-get-outline` | Studio → site | — | Ask for `ek:git-outline`. |
-| `ek:git-selection` | site → Studio | `hover`, `selected`, `editing`, `dirty?`, `held`, `previewing?`, `using?`, `format?`, `message?` | What is under the pointer and what is selected. Replaces the previous one. Elements carry `id` (valid for this bridge `instance`, never reused), `kind`, `tag`, `label`, `rect`, `ancestors`, `tools`, `locked`, `loc?`, for items and sections `index?`, `count?`, `direction?`, `colors?` (selection only: text and background as rendered), and for texts and images `text?` (selection only), `link?`, `image?`. |
-| `ek:git-geometry` | site → Studio | `moving`, `viewport`, `hover`, `selected`, `lines?`, `nearby?`, `list?`, `caret?`, `marked?` | Where they are, in CSS pixels of the page's viewport. `moving: true` once when scrolling or resizing starts, `moving: false` with the final rectangles 120 ms after it stopped. |
+| `ek:git-selection` | site → Studio | `hover`, `selected`, `item?`, `editing`, `dirty?`, `held`, `previewing?`, `using?`, `format?`, `message?` | What is under the pointer and what is selected. Replaces the previous one. Elements carry `id` (valid for this bridge `instance`, never reused), `kind`, `tag`, `label`, `rect`, `ancestors`, `tools`, `locked`, `loc?`, `unsaved?` (a new or duplicated item, or part of one), for items and sections `index?`, `count?`, `direction?`, `colors?` (selection only: text and background as rendered), and for texts and images `text?` (selection only), `link?`, `image?`. If a text or image is selected, `item` is the nearest list item around it that can be changed. |
+| `ek:git-geometry` | site → Studio | `moving`, `viewport`, `hover`, `selected`, `item?`, `lines?`, `nearby?`, `list?`, `caret?`, `marked?` | Where they are, in CSS pixels of the page's viewport. `moving: true` once when scrolling or resizing starts, `moving: false` with the final rectangles 120 ms after it stopped. |
 | `ek:git-shortcut` | site → Studio | `shortcut`, `key?` | `save`, `undo`, `redo`, `menu`, `reveal`, `link`, `tools` (<kbd>Tab</kbd>), `key` (one of `keys`). For `link` and `tools` a running edit is already held. |
 | `ek:git-outline` | site → Studio | `pathname`, `sections`, `headings`, `elements`, `truncated` | The page's structure: after the canvas was switched on, after navigations and structure changes, and on request. |
 
