@@ -27,3 +27,6 @@ export function hasGitEnvelope(data: unknown, type?: string): data is Record<str
 export function isGitHello(data: unknown): boolean {
   return hasGitEnvelope(data, "ek:git-hello");
 }
+
+/** `window`-Eintrag des Kerns (`bridge-core.tsx`): überlebt das Neu-Einhängen der Komponente. */
+export const GIT_REGISTRY_KEY = "__editkraftGitBridge";

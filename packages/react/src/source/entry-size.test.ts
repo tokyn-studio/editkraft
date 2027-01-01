@@ -93,7 +93,12 @@ describe.each([
     // Vom Schema nur der Zod-freie Validator.
     expect(result.dynamicInputs.filter(isSchema).every((input) => /rich-html/.test(input))).toBe(true);
     // Vorher lagen ~28 KB gzip (inkl. Zod) im statischen Bundle; der Kern allein bleibt deutlich darunter.
-    expect(result.dynamicGzip).toBeLessThan(16 * 1024);
+    // Lädt nur im Studio-iframe, nie bei Besuchern; dort gilt ENTRY_BUDGET_GZIP. Listen- und Sektions-Leisten in der
+    // Seite gibt es nicht mehr (das Studio zeichnet sie). Pill und Textleiste für ein Studio ohne Auswahl-Modell
+    // stehen noch darin – das nächste, was entfallen kann. 27 → 27,25 KB: Formulare, fremde Links und Downloads
+    // verlassen den Editor nicht mehr. → 27,5 KB: Sichtbares wird gewählt, ohne dass die Seite rollt.
+    // → 28 KB: Verschobenes überlebt Klicks auf Links, lässt sich wiederholen, und der Griff gilt auch vom Text aus.
+    expect(result.dynamicGzip).toBeLessThan(28 * 1024);
   });
 });
 

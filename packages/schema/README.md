@@ -14,15 +14,13 @@ which depends on this package.
 ## Git mode protocol
 
 The typed `postMessage` messages exchanged between a site's preview and the
-Studio: `ek:git-hello`, `ek:git-ready`, `ek:git-navigated`, `ek:git-text-edit`,
-`ek:git-rich-edit`, `ek:git-image-pick`, `ek:git-image-set`, `ek:git-revert`, `ek:git-mark-unresolvable`,
-`ek:git-get-scroll`, `ek:git-scroll`, `ek:git-set-scroll`, `ek:git-key`. All are part of
+Studio, all named `ek:git-*` (`ek:git-hello`, `ek:git-ready`, `ek:git-text-edit` and so on). All are part of
 `ekMessage`; use `parseMessage`, `createMessage` and `isAllowedOrigin` to
 handle them. Reference:
 [docs/GIT-MODE.md](https://github.com/tokyn-studio/editkraft/blob/main/docs/GIT-MODE.md#message-protocol).
 
-> Git mode is in early access; the `ek:git-*` messages ship with the next
-> release.
+> Git mode is in early access. The `ek:git-*` messages are available from
+> version 0.13.0.
 
 ## Classic mode (legacy)
 

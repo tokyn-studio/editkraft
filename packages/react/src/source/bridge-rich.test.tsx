@@ -601,7 +601,7 @@ describe("EditkraftSourceBridge: formatierter Text (data-ek-rich)", () => {
     expect(second.occurrence).toEqual({ index: 1, total: 2 });
   });
 
-  it("Unmount während des Editierens räumt auf und stellt wieder her", () => {
+  it("Unmount während des Editierens räumt auf und meldet, was getippt wurde", () => {
     const { rich, container } = setup("<p>One</p>");
     const el = rich[0]!;
     fireEvent.click(el);
@@ -609,8 +609,8 @@ describe("EditkraftSourceBridge: formatierter Text (data-ek-rich)", () => {
     fireEvent.input(el);
     cleanup();
     expect(document.querySelector("[data-ek-git-ui]")).toBeNull();
-    expect(el.innerHTML).toBe("<p>One</p>");
+    expect(el.hasAttribute("contenteditable")).toBe(false);
     expect(container.isConnected).toBe(false);
-    expect(post).not.toHaveBeenCalled();
+    expect(post.mock.calls.map((call) => call[0])).toMatchObject([{ type: "ek:git-rich-edit", oldHtml: "<p>One</p>", newHtml: "<p>Changed</p>" }]);
   });
 });

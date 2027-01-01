@@ -9,10 +9,9 @@ the site into CMS blocks.
 [Repository README](https://github.com/tokyn-studio/editkraft#readme) ·
 [Developer reference](https://github.com/tokyn-studio/editkraft/blob/main/docs/GIT-MODE.md)
 
-> **Status — git mode: early access.** Text and image editing is built and
-> tested on a real site; the release containing it is not on npm yet. If
-> `@editkraft/react/source` cannot be resolved, your installed version predates
-> it. Blog posts and an AI agent are planned.
+> **Status — git mode: early access.** It needs version 0.16.0 or later. If
+> `@editkraft/react/source` cannot be resolved, your installed version is older.
+> It is tested on one real Next.js site so far.
 
 This package is the only thing a site needs for git mode. The editor (the
 hosted Studio at `studio.editkraft.com`) is a separate, closed-source product.
@@ -49,7 +48,7 @@ The Studio can open a pull request with exactly these two changes for you.
   `data-ek-loc="<file>:<line>:<col>"` to HTML elements with text, to
   `<Link>` and to `<img>` / `<Image>`. Production HTML is unchanged.
 - **In the browser:** the bridge is inert for regular visitors, and small:
-  the component you import is about 1 KB gzipped. The editor (about 10 KB
+  the component you import is about 1 KB gzipped. The editor (about 27 KB
   gzipped, no Zod) is a separate chunk, fetched only inside the Studio iframe. Only when the
   page is embedded in an iframe by an origin listed in `studioOrigins`, and
   that origin has sent a handshake, does it make annotated elements editable
@@ -113,6 +112,9 @@ dependency.
   annotated — text passed to your own components is editable where an HTML
   element finally renders it. react-three-fiber elements and SVG internals are
   never touched.
+- List items and sections can be moved, duplicated, removed, added or hidden only
+  where the source proves what the change means, for example a `.map(…)` over an
+  array literal.
 - Text assembled from several parts (`© {year} {name}`) is not editable.
 - Formatted text (`dangerouslySetInnerHTML`) is editable with a small toolbar
   (bold, italic, link, bulleted list) as long as the block only uses `p`, `br`,

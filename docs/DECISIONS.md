@@ -151,6 +151,23 @@ ist erst nach bewusster Freigabe öffentlich. Die Loader selektieren nur diese
 Spalten; Draft-Zugriffe laufen ausschließlich über service_role. Idempotent,
 ohne Datenänderung; Bestandsseiten müssen die Migration einspielen.
 
+## ADR-021: Git-Modus – Umrandung in der Seite, Werkzeuge im Studio
+Gemessen (Scrollen mit ~1500 px/s, p50/p95 Versatz zum Element): Overlay im Studio
+44/60 px (Chromium), 19/32 px (WebKit); `position:fixed`-Ebene in der Seite 25/31
+bzw. 0/26 px; CSS `outline` am Element 0/0 bzw. 0/1 px. postMessage selbst ist nicht
+das Problem (p95 ≤ 4 ms) – der Compositor scrollt vor dem Hauptthread. Deshalb
+geteilt: die Bridge zeichnet nur Umrandungen, das Studio alle Werkzeuge und blendet
+sie während `moving` aus (`ek:git-canvas`, `bridge-canvas.ts`). So bleibt die
+Oberfläche im Studio (Übersetzung, Design, ohne npm-Release änderbar) und die Seite
+frei von fremder UI. Ausgehandelt über `features` im `ek:git-ready`; ohne
+Einschalten gilt die bisherige Oberfläche in der Seite. Arten, Werkzeuge und
+Sperrgründe sind offene Codes, nie Sätze. Linkziel und Alt-Text ändern nur ein
+vorhandenes Attribut mit bekannter Stelle; Links ohne eigenen Text tragen sie als
+`data-ek-href` – mit `data-ek-loc` gälten sie für ältere Bridges als Text. Element-ids
+tragen die Kennung der Bridge-Instanz: nach einem Neu-Einhängen träfe `n10` sonst ein
+anderes Element. Eine laufende Sitzung wird beim Verlassen übernommen, nie verworfen. Der nachgeladene Kern wächst auf ~27 KB
+gzip, der Einstieg für Besucher um ~30 Byte.
+
 ## Offene TODOs (Nicht-Ziele dieses Repos, bewusst verschoben)
 - Playwright-Browser-Smoke der Example-App (aktuell: Integrationstest + Next-Build).
 - Overlays für tief verschachtelte Slots (aktuell: Klick-Overlay je Block, rekursiv).

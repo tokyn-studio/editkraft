@@ -158,6 +158,7 @@ describe("Git-Modus-Messages", () => {
       }),
       createMessage("ek:git-image-set", { editId: "e2", src: "blob:x" }),
       createMessage("ek:git-revert", { editId: "e1" }),
+      createMessage("ek:git-reapply", { editId: "e1" }),
       createMessage("ek:git-mark-unresolvable", { editIds: ["e1", "e2"], reason: "no-source-literal" }),
       createMessage("ek:git-get-scroll", {}),
       createMessage("ek:git-scroll", { x: 0, y: 1234.5 }),
@@ -168,6 +169,77 @@ describe("Git-Modus-Messages", () => {
       expect(msg.channel).toBe(PROTOCOL_CHANNEL);
       expect(parseMessage(msg)).toEqual(msg);
     }
+  });
+
+  const listOp = {
+    editId: "s1",
+    listLoc: "src/components/Team.tsx:12:15",
+    listSrc: "team",
+    route: "/",
+    op: "move" as const,
+    index: 2,
+    toIndex: 0,
+    itemFingerprint: { texts: ["Ada Lovelace", "Engineer"], images: ["/team/ada.jpg"] },
+    count: 3,
+  };
+  const sectionOp = {
+    editId: "s2",
+    sectionLoc: "src/app/page.tsx:8:6",
+    route: "/",
+    op: "hide" as const,
+    count: 4,
+  };
+
+  it("ek:git-list-op und ek:git-section-op: gültige Formen", () => {
+    for (const msg of [
+      createMessage("ek:git-list-op", listOp),
+      createMessage("ek:git-list-op", { ...listOp, op: "add", toIndex: undefined, listSrc: undefined, label: "Team" }),
+      createMessage("ek:git-list-op", { ...listOp, itemFingerprint: { texts: [], images: [] } }),
+      createMessage("ek:git-section-op", sectionOp),
+      createMessage("ek:git-section-op", { ...sectionOp, op: "move", toIndex: 0, sectionsKey: "1a2b3c4d", files: ["src/Hero.tsx"], label: "Hero" }),
+      createMessage("ek:git-structure", { enabled: true }),
+    ]) {
+      expect(parseMessage(msg)).toEqual(JSON.parse(JSON.stringify(msg)));
+    }
+  });
+
+  it("ek:git-list-op und ek:git-section-op: Grenzen und Pflichtfelder", () => {
+    const list = createMessage("ek:git-list-op", listOp);
+    expect(parseMessage({ ...list, op: "sort" })).toBeNull();
+    expect(parseMessage({ ...list, index: -1 })).toBeNull();
+    expect(parseMessage({ ...list, index: 1.5 })).toBeNull();
+    expect(parseMessage({ ...list, count: 0 })).toBeNull();
+    expect(parseMessage({ ...list, editId: "" })).toBeNull();
+    expect(parseMessage({ ...list, listLoc: "" })).toBeNull();
+    expect(parseMessage({ ...list, listSrc: "x".repeat(81) })).toBeNull();
+    expect(parseMessage({ ...list, itemFingerprint: undefined })).toBeNull();
+    expect(parseMessage({ ...list, itemFingerprint: { texts: ["a"] } })).toBeNull();
+    expect(parseMessage({ ...list, itemFingerprint: { texts: Array(13).fill("a"), images: [] } })).toBeNull();
+    expect(parseMessage({ ...list, itemFingerprint: { texts: ["x".repeat(201)], images: [] } })).toBeNull();
+    const section = createMessage("ek:git-section-op", sectionOp);
+    expect(parseMessage({ ...section, op: "remove" })).toBeNull();
+    expect(parseMessage({ ...section, count: 0 })).toBeNull();
+    expect(parseMessage({ ...section, sectionLoc: undefined })).toBeNull();
+    expect(parseMessage({ ...section, toIndex: -1 })).toBeNull();
+    expect(parseMessage({ ...section, sectionsKey: "x".repeat(65) })).toBeNull();
+    expect(parseMessage({ ...section, files: Array(21).fill("a") })).toBeNull();
+    expect(parseMessage({ ...createMessage("ek:git-structure", { enabled: true }), enabled: "yes" })).toBeNull();
+  });
+
+  it("ek:git-lists und ek:git-list-tools: Formen und Grenzen", () => {
+    const items = [{ texts: ["Ada"], images: [] }];
+    const lists = createMessage("ek:git-lists", { lists: [{ id: "l1", listLoc: "a.tsx:1:2", items }] });
+    const tools = createMessage("ek:git-list-tools", { lists: [{ id: "l1", add: false, items: [["move"], []] }] });
+    for (const msg of [lists, tools, createMessage("ek:git-structure", { enabled: true, checked: true })]) expect(parseMessage(msg)).toEqual(msg);
+    const list = (over: object) => parseMessage({ ...lists, lists: [{ id: "l1", listLoc: "a.tsx:1:2", items, ...over }] });
+    expect(list({ items: [] })).toBeNull();
+    expect(list({ items: Array(201).fill(items[0]) })).toBeNull();
+    expect(list({ id: "" })).toBeNull();
+    expect(parseMessage({ ...lists, lists: [] })).toBeNull();
+    expect(parseMessage({ ...lists, lists: Array(31).fill(lists.lists[0]) })).toBeNull();
+    expect(parseMessage({ ...tools, lists: [{ id: "l1", add: true, items: [["sort"]] }] })).toBeNull();
+    // Gründe und Pfade gehören nicht in die Antwort: sie werden verworfen.
+    expect(parseMessage({ ...tools, lists: [{ ...tools.lists[0], reason: "mutated", path: "src/x.ts" }] })).toEqual(tools);
   });
 
   it("loc darf null sein, aber nicht fehlen", () => {

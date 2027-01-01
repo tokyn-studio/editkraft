@@ -1,8 +1,11 @@
 "use client";
 
+import type { EkGitRestoreMessage } from "@editkraft/schema";
 import { isSafeRichHref, sanitizeRichHtml } from "@editkraft/schema/rich-html";
-import { GIT_SESSION_KEY } from "./git-hello";
+import { GIT_REGISTRY_KEY, GIT_SESSION_KEY } from "./git-hello";
 import { createGitMessage, parseGitStudioMessage, type GitSiteMessage } from "./git-protocol";
+import { createCanvas, type Canvas, type Leaf, type Property } from "./bridge-canvas";
+import { createStructure, PREVIEW_ATTR, STRUCTURE_STYLES, type Structure } from "./bridge-structure";
 import { canHoldBlocks, normalizeRich, richConforms, richStructure, serializeRich } from "./rich";
 
 /**
@@ -21,6 +24,8 @@ import { canHoldBlocks, normalizeRich, richConforms, richStructure, serializeRic
  */
 
 const LOC_ATTR = "data-ek-loc";
+// Link ohne eigenen Text (Karte, Logo): nur die Stelle seines Ziels.
+const HREF_ATTR = "data-ek-href";
 // Container mit dangerouslySetInnerHTML (formatierter Text): editierbar, solange der
 // Inhalt nur aus Allowlist-Markup besteht (siehe `rich.ts`), sonst nur Hinweis.
 const RICH_ATTR = "data-ek-rich";
@@ -28,7 +33,6 @@ const RICH_ATTR = "data-ek-rich";
 // auffindbar – sichtbar, aber nicht inline editierbar.
 const MIXED_ATTR = "data-ek-mixed";
 const CONTEXT_MAX = 80;
-const REGISTRY_KEY = "__editkraftGitBridge";
 const HOVER_ATTR = "data-ek-git-hover";
 const EDITING_ATTR = "data-ek-git-editing";
 const UI_ATTR = "data-ek-git-ui";
@@ -38,12 +42,16 @@ const WRAP_ATTR = "data-ek-git-wrap";
 // Höchster z-index, den Browser akzeptieren (32-Bit-Integer).
 const TOP_Z = "2147483647";
 const SESSION_KEY = GIT_SESSION_KEY;
+const LEAVING = ["beforeunload", "pagehide"] as const;
 // Vom Studio als "nicht im Quelltext auffindbar" gemeldet (ek:git-mark-unresolvable);
 // der Wert ist der gemeldete Grund.
 const UNRESOLVABLE_ATTR = "data-ek-git-unresolvable";
 const ACCENT = "#2563eb";
 const UNREADABLE_NOTICE = "Couldn't read this text. Please try again.";
+const LINK_UNSAFE = "Use a link that starts with https://, mailto:, tel:, / or #";
+const LINK_NEEDS_SELECTION = "Select the text you want to link first";
 const NOTICE_MS = 5000;
+const SCAN_DELAY_MS = 500;
 
 // Elemente, in denen ein Klick eine eigene Aktion auslöst (Navigation, Submit …).
 const INTERACTIVE = "a[href],button,summary,label,[role='button'],[role='link']";
@@ -75,6 +83,10 @@ type TextEditing = {
   rawOld: string;
   /** Hatte das Element schon einen `<br>`? Nur dann sind Umbrüche erlaubt. */
   multiline: boolean;
+  /** Pfad beim Beginn: gemeldet wird oft erst nach einem Seitenwechsel. */
+  pathname: string;
+  /** Text nach der letzten Eingabe; danach kann ihn nur noch die Seite geändert haben. */
+  typed: string | null;
 };
 
 type EditRecord =
@@ -86,12 +98,19 @@ type EditRecord =
       srcset: string | null;
       sizes: string | null;
     }
+  // Linkziel oder Alt-Text; `value` = Attribut vor diesem Edit (`null` = fehlte).
+  | { kind: Property; el: HTMLElement; value: string | null }
   // `saved` = Klone des Inhalts vor diesem Edit, `oldHtml` = dessen Markup.
   | { kind: "rich"; el: HTMLElement; saved: Node[]; oldHtml: string };
 
 type RichEditing = {
   el: HTMLElement;
+  pathname: string;
+  /** Stand nach der letzten Eingabe (siehe `TextEditing.typed`): Markup und die Knoten selbst. */
+  typed: { html: string; nodes: Node[] } | null;
   saved: Node[];
+  /** Markup im DOM beim Beginn (`oldHtml` ist das zuletzt gemeldete). */
+  startHtml: string;
   oldHtml: string;
   canonicalOld: string;
   oldText: string;
@@ -346,7 +365,8 @@ function prepareHost(el: HTMLElement): HTMLElement {
       kid.nodeType === Node.ELEMENT_NODE &&
       isDecorative(kid as Element),
   );
-  if (!decorated) return el;
+  // WebKit nimmt einem editierbaren <button> den Fokus sofort wieder; ein Kind darin behält ihn.
+  if (!decorated && el.localName !== "button") return el;
   const wrap = document.createElement("span");
   wrap.setAttribute(WRAP_ATTR, "");
   el.insertBefore(wrap, content[0]!);
@@ -414,17 +434,23 @@ type Disambiguation = {
   context: { before: string | null; after: string | null };
 };
 
-/** Alle annotierten "simple text"-Elemente der Seite in Dokumentreihenfolge. */
-function simpleTextElements(originals: ReadonlyMap<HTMLElement, string>): HTMLElement[] {
+/** Reihenfolge zweier Knoten im Quelltext-Stand der Seite (< 0: `a` steht davor). */
+type Order = (a: Node, b: Node) => number;
+
+/** Alle annotierten "simple text"-Elemente der Seite in der Reihenfolge, in der sie
+ *  im QUELLTEXT stehen: nur lokal verschobene Listeneinträge/Sektionen zählen an
+ *  ihrem alten Platz, Nur-Vorschau-Knoten gar nicht. */
+function simpleTextElements(originals: ReadonlyMap<HTMLElement, string>, order: Order): HTMLElement[] {
   // Lokal geleerte Elemente fallen aus isSimpleText heraus, gehören im Original aber dazu.
   return Array.from(document.querySelectorAll<HTMLElement>(`[${LOC_ATTR}]`)).filter(
     (other) =>
+      !other.closest(`[${PREVIEW_ATTR}]`) &&
       !other.hasAttribute(RICH_ATTR) &&
       !other.hasAttribute(MIXED_ATTR) &&
       !other.closest(`[${UI_ATTR}]`) &&
       !other.closest(`[${RICH_ATTR}]`) &&
       (originals.has(other) || isSimpleText(other)),
-  );
+  ).sort(order);
 }
 
 /** Originaltext des vorherigen / nächsten "simple text"-Elements um einen
@@ -432,14 +458,14 @@ function simpleTextElements(originals: ReadonlyMap<HTMLElement, string>): HTMLEl
 function richContext(
   el: HTMLElement,
   originals: ReadonlyMap<HTMLElement, string>,
+  order: Order,
 ): { before: string | null; after: string | null } {
   let before: HTMLElement | undefined;
   let after: HTMLElement | undefined;
-  for (const other of simpleTextElements(originals)) {
+  for (const other of simpleTextElements(originals, order)) {
     if (other.contains(el) || el.contains(other)) continue;
-    const position = el.compareDocumentPosition(other);
-    if (position & Node.DOCUMENT_POSITION_PRECEDING) before = other;
-    else if (position & Node.DOCUMENT_POSITION_FOLLOWING) {
+    if (order(other, el) < 0) before = other;
+    else {
       after = other;
       break;
     }
@@ -458,8 +484,9 @@ function disambiguate(
   el: HTMLElement,
   oldText: string,
   originals: ReadonlyMap<HTMLElement, string>,
+  order: Order,
 ): Disambiguation {
-  const all = simpleTextElements(originals);
+  const all = simpleTextElements(originals, order);
   const originalText = (other: HTMLElement) => originals.get(other) ?? renderedText(other);
   const same = all.filter((other) => other === el || originalText(other) === oldText);
   // Vorfahren/Nachfahren des Elements zählen nicht als Nachbarn.
@@ -583,7 +610,7 @@ function createRichToolbar(mount: HTMLElement, handlers: {
 }): RichToolbar {
   const BUTTON =
     "margin:0;padding:0 8px;min-width:28px;height:28px;border:0;border-radius:4px;background:transparent;" +
-    "color:#111827;font:500 13px/28px system-ui,sans-serif;cursor:pointer;white-space:nowrap";
+    "color:inherit;font:inherit;cursor:pointer;white-space:nowrap";
   const root = document.createElement("div");
   root.setAttribute(UI_ATTR, "");
   root.setAttribute("role", "toolbar");
@@ -626,14 +653,14 @@ function createRichToolbar(mount: HTMLElement, handlers: {
   input.setAttribute("aria-label", "Link URL");
   input.style.cssText =
     "flex:1;min-width:220px;height:28px;box-sizing:border-box;margin:0;padding:0 8px;border:1px solid #d1d5db;" +
-    "border-radius:4px;background:#fff;color:#111827;font:400 13px/26px system-ui,sans-serif";
+    "border-radius:4px;background:#fff;color:inherit;font:inherit";
   const apply = button("Apply", "Apply link", "link-apply", `;background:${ACCENT};color:#fff`);
   apply.type = "submit";
   const cancel = button("Cancel", "Cancel link", "link-cancel");
   form.append(input, apply, cancel);
   const error = document.createElement("div");
   error.setAttribute("role", "alert");
-  error.style.cssText = "display:none;padding:2px 4px 0;color:#b91c1c;font:400 12px/18px system-ui,sans-serif";
+  error.style.cssText = "display:none;padding:2px 4px 0;color:#b91c1c";
   root.append(row, form, error);
   mount.appendChild(root);
 
@@ -658,6 +685,14 @@ function createRichToolbar(mount: HTMLElement, handlers: {
   const closeLink = () => {
     form.style.display = "none";
     setError(null);
+    savedRange = null;
+  };
+
+  const cancelLink = () => {
+    const range = savedRange;
+    closeLink();
+    savedRange = range;
+    restoreSelection();
     savedRange = null;
   };
 
@@ -708,11 +743,7 @@ function createRichToolbar(mount: HTMLElement, handlers: {
       }
     } else if (command === "link-apply") submitLink();
     else if (command === "link-cancel") {
-      const range = savedRange;
-      closeLink();
-      savedRange = range;
-      restoreSelection();
-      savedRange = null;
+      cancelLink();
     } else handlers.command(command as RichCommand);
   };
 
@@ -724,11 +755,7 @@ function createRichToolbar(mount: HTMLElement, handlers: {
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape" && form.style.display !== "none") {
       event.preventDefault();
-      const range = savedRange;
-      closeLink();
-      savedRange = range;
-      restoreSelection();
-      savedRange = null;
+      cancelLink();
     }
     event.stopPropagation();
   };
@@ -800,15 +827,28 @@ export interface Bridge {
 
 /** Zustand pro Seiten-Load (überlebt Re-Mounts der Komponente, z. B. React
  *  StrictMode): höchstens EINE aktive Bridge und höchstens EIN `ek:git-ready`
- *  je Studio-Origin und Pfad. */
+ *  je Bridge, Studio-Origin und Pfad. `memory` gehört den Elementen der Seite, nicht
+ *  der Bridge: auch eine neue Instanz muss gemeldete Änderungen zurücknehmen können. */
 type Registry = {
   active: Bridge | null;
   ready: { origin: string; pathname: string } | null;
+  memory?: Memory;
+};
+
+type Memory = {
+  edits: Map<string, EditRecord>;
+  /** Normalisierter Originaltext jedes lokal geänderten Elements (vor dem ersten Edit). */
+  originals: Map<HTMLElement, string>;
+  /** Formatierter Text: Original-Markup (erster Edit) und das zuletzt gemeldete Markup je Element. */
+  richOriginals: Map<HTMLElement, string>;
+  richCurrent: Map<HTMLElement, string>;
+  /** Zurückgenommenes für `ek:git-reapply`; `before` = was das Element danach zeigt. */
+  undone: Map<string, { record: EditRecord; before: string; again: () => void }>;
 };
 
 function registry(): Registry {
   const host = window as unknown as Record<string, Registry | undefined>;
-  return (host[REGISTRY_KEY] ??= { active: null, ready: null });
+  return (host[GIT_REGISTRY_KEY] ??= { active: null, ready: null });
 }
 
 /**
@@ -826,15 +866,18 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   const parent = window.parent;
   let studioOrigin: string | null = null;
   let lastPath = window.location.pathname;
-  const edits = new Map<string, EditRecord>();
-  // Normalisierter Originaltext jedes lokal geänderten Elements (vor dem ersten Edit).
-  const originals = new Map<HTMLElement, string>();
+  /** Kennung dieser Bridge; sie steckt auch in den ids des Auswahl-Modells. */
+  const instance = newEditId().slice(0, 8);
+  const { edits, originals, richOriginals, richCurrent, undone } = (shared.memory ??= {
+    edits: new Map(),
+    originals: new Map(),
+    richOriginals: new Map(),
+    richCurrent: new Map(),
+    undone: new Map(),
+  });
   let editing: (TextEditing & Disambiguation) | null = null;
-  // Formatierter Text: laufende Sitzung, Original-Markup (erster Edit) und das
-  // zuletzt gemeldete Markup je Element, plus Cache der Konformitätsprüfung.
+  // Formatierter Text: laufende Sitzung und Cache der Konformitätsprüfung.
   let rich: RichEditing | null = null;
-  const richOriginals = new Map<HTMLElement, string>();
-  const richCurrent = new Map<HTMLElement, string>();
   const richOk = new WeakMap<HTMLElement, boolean>();
   let toolbar: RichToolbar | null = null;
   let hovered: HTMLElement | null = null;
@@ -850,6 +893,15 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   let notice: HTMLElement | null = null;
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
   let stopWatching: (() => void) | null = null;
+  // Listen und Sektionen (bridge-structure.ts): erst nach `ek:git-structure` sichtbar.
+  let structure: Structure | null = null;
+  // Auswahl-Modell (bridge-canvas.ts): aus, bis das Studio `ek:git-canvas` schickt.
+  let canvas: Canvas | null = null;
+  /** Element, das gerade einen Vorschlag nur zeigt; `text` = sein echter Text. */
+  let previewed: { el: HTMLElement; nodes: SavedNode[]; shown: SavedNode[]; text: string } | null = null;
+  let scanTimer: ReturnType<typeof setTimeout> | null = null;
+  const order = (a: Node, b: Node): number =>
+    structure?.compare(a, b) ?? (a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   // Vom Studio als nicht auflösbar gemeldet. Zusätzlich zum Element selbst merken
   // wir Position + Originalinhalt: rendert React das Element neu (Routenwechsel
   // und zurück), bleibt der Hinweis für den Rest der Sitzung bestehen.
@@ -900,6 +952,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   const classify = (target: EventTarget | null): Hit | null => {
     if (!(target instanceof Element)) return null;
     if (target.closest(`[${UI_ATTR}]`)) return null;
+    // Duplikat/neuer Eintrag: steht noch nicht im Quelltext, Texte darin auch nicht.
+    if (structure?.isPreview(target)) return null;
     const el = target.closest(`[${LOC_ATTR}]`);
     // Bilder IM formatierten Text gehören zum Block (der damit gesperrt ist).
     if (target instanceof HTMLImageElement && !(el !== target && el?.hasAttribute(RICH_ATTR))) {
@@ -1003,6 +1057,10 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   };
 
   const onMouseOver = (event: MouseEvent) => {
+    if (canvas?.on) {
+      canvas.over(event);
+      return;
+    }
     if (editing || rich) return;
     const target = event.target;
     if (pill && target instanceof Node && pill.contains(target)) {
@@ -1021,7 +1079,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   // laufender Edit ist hier noch offen – sein Escape bricht nur ihn ab. Die Seite
   // selbst behält die Taste (Menü schließen …): kein preventDefault.
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || event.repeat || isComposing(event)) return;
+    if (isComposing(event) || (canvas?.on && canvas.key(event))) return;
+    if (event.key !== "Escape" || event.repeat) return;
     if (editing || rich) return;
     if (toolbar?.contains(event.target)) return;
     post(createGitMessage("ek:git-key", { key: "Escape" }));
@@ -1042,7 +1101,11 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   };
 
   /** Kurzer Hinweis am Element (kein Dialog): verschwindet von selbst. */
-  const showNotice = (el: HTMLElement, text: string) => {
+  const showNotice = (el: Element, text: string, code: string) => {
+    if (canvas?.on) {
+      canvas.changed(code); // das Studio formuliert den Hinweis
+      return;
+    }
     if (!notice) return;
     hideNotice();
     raiseLayer();
@@ -1055,15 +1118,48 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     noticeTimer = setTimeout(hideNotice, NOTICE_MS);
   };
 
-  const finishEdit = (commit: boolean) => {
-    const current = editing;
-    if (!current) return;
-    editing = null; // zuerst: blur() unten feuert sonst rekursiv
-    const { el, host, nodes, oldText, rawOld, occurrence, context } = current;
+  const endPreview = () => {
+    const last = previewed;
+    previewed = null;
+    if (!last) return;
+    // Was React inzwischen geschrieben hat, gewinnt: neue Knoten bleiben stehen,
+    // ein geänderter Textknoten behält seinen neuen Wert.
+    const { el, nodes, shown } = last;
+    if (el.childNodes.length !== shown.length || shown.some(({ node }, i) => el.childNodes[i] !== node)) return;
+    restore(
+      el,
+      nodes.map((saved) => {
+        const seen = shown.find(({ node }) => node === saved.node) ?? saved;
+        const now = seen.data === null ? null : (saved.node as Text).data;
+        return now === seen.data ? saved : { ...saved, data: now };
+      }),
+    );
+  };
+
+  /**
+   * Die Seite geht (Seitenwechsel, Neuladen, Bridge ausgehängt): laufende Sitzung
+   * übernehmen. React kann den Text des Elements schon überschrieben haben – gemeldet
+   * wird, was getippt wurde, nie der neue Inhalt der Seite.
+   */
+  const leave = () => {
+    const text = editing;
+    if (text && rawText(text.el) !== (text.typed ?? text.rawOld)) {
+      editing = null;
+      release(text);
+      const newText = collapseText(text.typed ?? "");
+      if (newText !== "" && newText !== text.oldText) reportText(text, newText, newEditId());
+      canvas?.changed();
+    } else finishEdit(true);
+    finishRich(true);
+  };
+
+  /** Beendet das Bearbeiten im DOM; der Text bleibt, wie er ist. */
+  const release = ({ el, host }: TextEditing) => {
     host.removeEventListener("keydown", onEditKeyDown);
     host.removeEventListener("blur", onEditBlur);
     host.removeEventListener("paste", onEditPaste);
     host.removeEventListener("beforeinput", onEditBeforeInput);
+    host.removeEventListener("input", onEditInput);
     host.removeEventListener("drop", onEditDrop);
     host.removeAttribute("contenteditable");
     host.removeAttribute(EDITING_ATTR);
@@ -1073,18 +1169,44 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       if (document.activeElement === host) host.blur();
       unwrapText(el, host);
     }
+  };
+
+  const reportText = ({ el, oldText, pathname, occurrence, context }: TextEditing & Disambiguation, newText: string, editId: string) =>
+    post(
+      createGitMessage("ek:git-text-edit", {
+        editId,
+        loc: el.getAttribute(LOC_ATTR),
+        pathname,
+        oldText,
+        newText,
+        tag: el.tagName.toLowerCase(),
+        occurrence,
+        context,
+        ...(canvas?.on ? { target: canvas.idOf(el) } : {}),
+      }),
+    );
+
+  /** `known`: wieder gezeigter Edit (`ek:git-restore`) – das Studio kennt ihn schon. */
+  const finishEdit = (commit: boolean, known?: string) => {
+    const current = editing;
+    if (!current) return;
+    editing = null; // zuerst: blur() unten feuert sonst rekursiv
+    const { el, nodes, oldText, rawOld } = current;
+    release(current);
     // Derselbe Weg wie beim alten Text (startEdit): Struktur des DOM, nie innerText.
     const rawNew = rawText(el);
     const newText = collapseText(rawNew);
     const run = editedRun(el);
     const foreign = hasForeignElements(run);
-    if (!commit || newText === oldText) {
+    // Das Studio verspricht, dass kein Text verloren geht: geleert = zurück, mit Hinweis.
+    const emptied = commit && newText === "" && (canvas?.on ?? false);
+    if (!commit || emptied || newText === oldText) {
       restore(el, nodes);
     } else if (textAnomaly(rawOld, rawNew, foreign)) {
       // Das DOM wurde während des Edits zerlegt – lieber nichts melden als
       // einen falsch gelesenen Text in den Quelltext schreiben lassen.
       restore(el, nodes);
-      showNotice(el, UNREADABLE_NOTICE);
+      showNotice(el, UNREADABLE_NOTICE, "unreadable");
     } else {
       // Fremde Elemente (z. B. `<div>`-Zeilen des Browsers) nicht stehen lassen:
       // angezeigt wird genau der gemeldete Text.
@@ -1093,24 +1215,14 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
         run[0]!.replaceWith(flat);
         for (const node of run.slice(1)) node.remove();
       }
-      const editId = newEditId();
+      const editId = known ?? newEditId();
       edits.set(editId, { kind: "text", el, nodes, original: oldText });
       // Erster Edit dieses Elements: oldText ist der Text aus dem Quelltext.
       if (!originals.has(el)) originals.set(el, oldText);
-      post(
-        createGitMessage("ek:git-text-edit", {
-          editId,
-          loc: el.getAttribute(LOC_ATTR),
-          pathname: window.location.pathname,
-          oldText,
-          newText,
-          tag: el.tagName.toLowerCase(),
-          occurrence,
-          context,
-        }),
-      );
+      if (!known) reportText(current, newText, editId);
     }
     if (document.activeElement === el) el.blur();
+    canvas?.changed(emptied ? "empty_text" : undefined);
   };
 
   /** Fügt Text an der Cursorposition ein – Umbrüche/Tabs als Leerzeichen. */
@@ -1134,13 +1246,19 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       event.preventDefault();
     } else if (event.key === "Escape") {
       event.preventDefault();
-      finishEdit(false);
+      // Canvas: Escape geht eine Ebene zurück und behält den Text; verwerfen ist `cancel`.
+      finishEdit(canvas?.on ?? false);
     }
     // Tastatur-Shortcuts der Seite (z. B. "/" für Suche) nicht auslösen.
     event.stopPropagation();
   }
 
+  function onEditInput() {
+    if (editing) editing.typed = rawText(editing.el);
+  }
+
   function onEditBlur() {
+    if (canvas?.held) return;
     finishEdit(true);
   }
 
@@ -1184,9 +1302,37 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     insertPlain(text);
   }
 
-  const startEdit = (el: HTMLElement) => {
+  /** Setzt den Cursor an die Klickstelle; false, wenn sie nicht im Text liegt. */
+  const caretAt = (el: HTMLElement, point: { x: number; y: number }): boolean => {
+    const doc = document as Document & {
+      caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+      caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    };
+    // Mit der Maus markiert und losgelassen: die Markierung ist gewollt.
+    const marked = window.getSelection();
+    if (canvas?.on && marked && !marked.isCollapsed && el.contains(marked.anchorNode) && el.contains(marked.focusNode)) return true;
+    let range: Range | null = null;
+    if (doc.caretPositionFromPoint) {
+      const caret = doc.caretPositionFromPoint(point.x, point.y);
+      if (caret && el.contains(caret.offsetNode)) {
+        range = document.createRange();
+        range.setStart(caret.offsetNode, caret.offset);
+      }
+    } else if (doc.caretRangeFromPoint) {
+      const caret = doc.caretRangeFromPoint(point.x, point.y);
+      if (caret && el.contains(caret.startContainer)) range = caret;
+    }
+    if (!range) return false;
+    range.collapse(true);
+    selectRange(range);
+    return true;
+  };
+
+  /** `point`: Cursor dorthin statt alles zu markieren. `quiet`: ohne Fokus – der Text kommt vom Studio. */
+  const startEdit = (el: HTMLElement, point?: { x: number; y: number }, quiet = false) => {
     if (editing) finishEdit(true);
     if (rich) finishRich(true);
+    endPreview();
     setHover(null);
     hidePill();
     hideNotice();
@@ -1196,13 +1342,13 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     const multiline = el.querySelector("br") !== null;
     // Position/Nachbarn jetzt bestimmen – nach dem Tippen stimmt der Text nicht mehr.
     // Wurde das Element schon einmal geändert, zählt für die Position sein Original.
-    const position = disambiguate(el, originals.get(el) ?? oldText, originals);
+    const position = disambiguate(el, originals.get(el) ?? oldText, originals, order);
     // Erst den Stand festhalten (Originalknoten in Originalreihenfolge), dann ggf.
     // zerlegten Text flach machen und den Text neben einem Icon in den temporären
     // Wrapper verschieben.
     const nodes = snapshot(el);
     const host = prepareHost(el);
-    editing = { el, host, nodes, oldText, rawOld, multiline, ...position };
+    editing = { el, host, nodes, oldText, rawOld, multiline, pathname: window.location.pathname, typed: null, ...position };
     host.setAttribute("contenteditable", "plaintext-only");
     // Ältere Browser kennen "plaintext-only" nicht → normales contenteditable.
     if (host.isContentEditable === false) host.setAttribute("contenteditable", "true");
@@ -1211,16 +1357,19 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     host.addEventListener("blur", onEditBlur);
     host.addEventListener("paste", onEditPaste);
     host.addEventListener("beforeinput", onEditBeforeInput);
+    host.addEventListener("input", onEditInput);
     host.addEventListener("drop", onEditDrop);
-    host.focus();
-
-    // Gesamten Inhalt markieren: Tippen ersetzt den Text, statt ihn an der
-    // Cursorposition einzufügen. Ein weiterer Klick setzt den Cursor wie gewohnt.
+    if (quiet) return;
+    canvas?.calm(host);
+    host.focus({ preventScroll: canvas?.on ?? false });
     try {
       const selection = window.getSelection();
-      if (selection) {
+      if (selection && !(point && caretAt(host, point))) {
         const range = document.createRange();
         range.selectNodeContents(host);
+        // Ohne Auswahl-Modell alles markieren: Tippen ersetzt den Text. Mit ihm nie – der erste Buchstabe
+        // löschte sonst den ganzen Text; der Cursor steht am Ende.
+        if (canvas?.on) range.collapse(false);
         selection.removeAllRanges();
         selection.addRange(range);
       }
@@ -1282,7 +1431,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   function richCommand(command: RichCommand, value?: string): string | null {
     const current = rich;
     if (!current) return null;
-    if (document.activeElement !== current.el) current.el.focus();
+    if (document.activeElement !== current.el) current.el.focus({ preventScroll: canvas?.on ?? false });
     // Der Browser soll Tags schreiben, keine `style`-Attribute. Die Einstellung
     // gilt dokumentweit – den vorherigen Wert merken, finishRich setzt ihn zurück.
     if (current.previousStyleWithCss === null) current.previousStyleWithCss = queryState("styleWithCSS");
@@ -1306,16 +1455,16 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
         if (existing) existing.replaceWith(...Array.from(existing.childNodes));
         else exec("unlink");
       } else if (!isSafeRichHref(href)) {
-        return "Use a link that starts with https://, mailto:, tel:, / or #";
+        return LINK_UNSAFE;
       } else if (existing) {
         existing.setAttribute("href", href);
       } else if (!range || range.collapsed) {
-        return "Select the text you want to link first";
+        return LINK_NEEDS_SELECTION;
       } else if (!exec("createLink", href)) {
         wrapSelection("a", href);
       }
     }
-    current.dirty = true;
+    touched(current);
     toolbar?.place(current.el);
     return null;
   }
@@ -1343,28 +1492,39 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     if (current.previousSeparator !== null) exec("defaultParagraphSeparator", current.previousSeparator);
     if (current.previousStyleWithCss) exec("styleWithCSS", "true");
 
+    // React schreibt das Markup bei jedem Rendern neu (`dangerouslySetInnerHTML`): es gilt, was getippt wurde.
+    const page = el.innerHTML;
+    const overwritten = commit && current.typed !== null && page !== current.typed.html;
+    if (overwritten) el.replaceChildren(...current.typed!.nodes);
+    const left = overwritten && current.pathname !== window.location.pathname;
+
     let newHtml: string | null = null;
+    let emptied = false;
     if (commit && current.dirty) {
       // Was der Browser hinterlassen hat, wird durch saubere Knoten ersetzt und
       // mit dem eigenen Serializer (nicht innerHTML) kanonisch ausgegeben.
       el.replaceChildren(...normalizeRich(el, current));
       const html = serializeRich(el);
       // Dieselbe Prüfung wie im Studio: nur was sie besteht, wird gemeldet.
-      if (html !== current.canonicalOld && sanitizeRichHtml(html).ok) newHtml = html;
+      emptied = renderedText(el) === "" && (canvas?.on ?? false);
+      if (!emptied && html !== current.canonicalOld && sanitizeRichHtml(html).ok) newHtml = html;
     }
     if (newHtml === null) {
       // Unberührt bleiben die Originalknoten stehen; sonst zurück auf den Stand vor dem Edit.
       if (current.dirty) restoreRich(el, saved);
     } else {
       const editId = newEditId();
-      edits.set(editId, { kind: "rich", el, saved, oldHtml: current.oldHtml });
-      if (!richOriginals.has(el)) richOriginals.set(el, current.oldHtml);
-      richCurrent.set(el, newHtml);
+      // Steht im Element schon die nächste Seite, gibt es hier nichts mehr zurückzunehmen.
+      if (!left) {
+        edits.set(editId, { kind: "rich", el, saved, oldHtml: current.oldHtml });
+        if (!richOriginals.has(el)) richOriginals.set(el, current.oldHtml);
+        richCurrent.set(el, newHtml);
+      }
       post(
         createGitMessage("ek:git-rich-edit", {
           editId,
           loc: el.getAttribute(LOC_ATTR),
-          pathname: window.location.pathname,
+          pathname: current.pathname,
           oldHtml: current.oldHtml,
           newHtml,
           oldText: current.oldText,
@@ -1375,10 +1535,13 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
           // Nur der Wortlaut anders (gleiche Tags, gleiche Link-Ziele, Text an
           // denselben Stellen) → false.
           formattingChanged: richStructure(newHtml) !== richStructure(current.canonicalOld),
+          ...(canvas?.on ? { target: canvas.idOf(el) } : {}),
         }),
       );
     }
+    if (left) el.innerHTML = page;
     if (document.activeElement === el) el.blur();
+    canvas?.changed(emptied ? "empty_text" : undefined);
   }
 
   function onRichKeyDown(event: KeyboardEvent) {
@@ -1391,7 +1554,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     }
     if (event.key === "Escape") {
       event.preventDefault();
-      finishRich(false);
+      finishRich(canvas?.on ?? false);
     } else if (event.key === "Enter" && !event.shiftKey) {
       // In Listen und Absätzen teilt der Browser selbst (neues <li> / <p>);
       // überall sonst entsteht ein Zeilenumbruch statt eines <div>.
@@ -1400,7 +1563,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       if (!native) {
         event.preventDefault();
         if (!exec("insertLineBreak")) insertAtSelection(document.createElement("br"));
-        current.dirty = true;
+        touched(current);
       }
     }
     // Tastatur-Shortcuts der Seite (z. B. "/" für Suche) nicht auslösen.
@@ -1409,7 +1572,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
 
   function onRichBlur(event: FocusEvent) {
     // Fokus wandert in die Toolbar (Link-Feld): Sitzung bleibt offen.
-    if (toolbar?.contains(event.relatedTarget)) return;
+    if (canvas?.held || toolbar?.contains(event.relatedTarget)) return;
     finishRich(true);
   }
 
@@ -1422,16 +1585,21 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     if (!exec("insertText", text)) {
       insertAtSelection(document.createTextNode(text.replace(/\s+/g, " ")));
     }
-    current.dirty = true;
+    touched(current);
   }
 
   function onRichDrop(event: DragEvent) {
     event.preventDefault();
   }
 
+  function touched(current: RichEditing) {
+    current.dirty = true;
+    current.typed = { html: current.el.innerHTML, nodes: Array.from(current.el.childNodes) };
+  }
+
   function onRichInput() {
     if (!rich) return;
-    rich.dirty = true;
+    touched(rich);
     toolbar?.place(rich.el);
   }
 
@@ -1442,6 +1610,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   function startRich(el: HTMLElement, point?: { x: number; y: number }) {
     if (editing) finishEdit(true);
     if (rich) finishRich(true);
+    endPreview();
     setHover(null);
     hidePill();
     // Vor dem Fokussieren: die Toolbar soll über Overlays der Seite liegen.
@@ -1462,7 +1631,10 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     const paragraphs = Array.from(el.children).some((child) => child.localName === "p");
     rich = {
       el,
+      pathname: window.location.pathname,
+      typed: null,
       saved: Array.from(el.childNodes).map((node) => node.cloneNode(true)),
+      startHtml: el.innerHTML,
       oldHtml,
       canonicalOld: serializeRich(el),
       oldText: renderedText(el),
@@ -1474,7 +1646,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       original,
       dirty: false,
       occurrence: { index: Math.max(0, sameMarkup.indexOf(el)), total: Math.max(1, sameMarkup.length) },
-      context: richContext(el, originals),
+      context: richContext(el, originals, order),
       previousSeparator: null,
       previousStyleWithCss: null,
     };
@@ -1486,7 +1658,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     el.addEventListener("drop", onRichDrop);
     el.addEventListener("input", onRichInput);
     document.addEventListener("selectionchange", onRichSelection);
-    el.focus();
+    canvas?.calm(el);
+    el.focus({ preventScroll: canvas?.on ?? false });
     if (paragraphs) {
       // Ohne Auskunft des Browsers gilt dessen Standard (`div`).
       rich.previousSeparator = queryValue("defaultParagraphSeparator") || "div";
@@ -1496,33 +1669,72 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     // Cursor an die Klickstelle (nicht alles markieren: Tippen würde sonst die
     // gesamte Formatierung ersetzen); ohne Klickposition ans Ende.
     try {
-      let range: Range | null = null;
-      const doc = document as Document & {
-        caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
-        caretRangeFromPoint?: (x: number, y: number) => Range | null;
-      };
-      if (point && doc.caretPositionFromPoint) {
-        const caret = doc.caretPositionFromPoint(point.x, point.y);
-        if (caret && el.contains(caret.offsetNode)) {
-          range = document.createRange();
-          range.setStart(caret.offsetNode, caret.offset);
-        }
-      } else if (point && doc.caretRangeFromPoint) {
-        const caret = doc.caretRangeFromPoint(point.x, point.y);
-        if (caret && el.contains(caret.startContainer)) range = caret;
-      }
-      if (!range) {
-        range = document.createRange();
+      if (!point || !caretAt(el, point)) {
+        const range = document.createRange();
         range.selectNodeContents(el);
         range.collapse(false);
+        selectRange(range);
       }
-      range.collapse(true);
-      selectRange(range);
     } catch {
       // ohne Selection-API bleibt der Cursor, wo der Browser ihn setzt
     }
-    toolbar?.show(el, { list: rich.blocks });
+    if (!canvas?.on) toolbar?.show(el, { list: rich.blocks });
   }
+
+  /**
+   * Ersetzt den Text eines Elements durch einen vom Studio. In laufender Sitzung als
+   * Eingabe (gehört zum Undo-Verlauf des Browsers), sonst als eigener, fertiger Edit.
+   */
+  const setText = (el: HTMLElement, text: string, known?: string): string | null => {
+    const flat = collapseText(text);
+    if (flat === "") return "empty_text";
+    if (editing?.el === el) {
+      const range = document.createRange();
+      range.selectNodeContents(editing.host);
+      selectRange(range);
+      if (!exec("insertText", flat)) editing.host.textContent = flat;
+      onEditInput();
+      return null;
+    }
+    startEdit(el, undefined, true);
+    fill(editing!.host, flat);
+    finishEdit(true, known);
+    return null;
+  };
+
+  /** Texte des Studios nach einem Neuladen wieder zeigen – nur, wo genau ein Element noch den alten zeigt. */
+  const restoreEdits = (list: EkGitRestoreMessage["edits"]) => {
+    const shown = list.filter(({ editId, loc, oldText, newText }) => {
+      if (edits.get(editId)?.el.isConnected) return true;
+      if (!canvas?.on || editing || rich) return false;
+      const [el, twin] = simpleTextElements(originals, order).filter(
+        (other) => other.getAttribute(LOC_ATTR) === loc && renderedText(other) === oldText && !isUnresolvable(other),
+      );
+      return el && !twin && setText(el, newText, editId) === null && edits.has(editId);
+    });
+    if (canvas?.on) post(createGitMessage("ek:git-restored", { edits: shown.map(({ editId }) => ({ editId, target: canvas!.idOf(edits.get(editId)!.el) })) }));
+  };
+
+  /** Den Textknoten der Seite behalten: React hält eine Referenz darauf. */
+  const fill = (host: HTMLElement, text: string) => {
+    const own = Array.from(host.childNodes).find((node) => node.nodeType === Node.TEXT_NODE) as Text | undefined;
+    if (own) {
+      own.data = text;
+      host.replaceChildren(own);
+    } else host.textContent = text;
+  };
+
+  /** Text nur zeigen (`ek:git-preview-text`): keine Änderung, nichts wird gemeldet. */
+  const showPreview = (el: HTMLElement | null, text: string | null) => {
+    endPreview();
+    const flat = collapseText(text ?? "");
+    if (!el || flat === "") return;
+    const [nodes, real] = [snapshot(el), renderedText(el)];
+    const host = prepareHost(el);
+    fill(host, flat);
+    if (host !== el) unwrapText(el, host);
+    previewed = { el, nodes, shown: snapshot(el), text: real };
+  };
 
   // --- Bilder ----------------------------------------------------------------
 
@@ -1547,6 +1759,56 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     );
   };
 
+  // --- Linkziel und Alt-Text ---------------------------------------------------
+
+  const propertyLoc = (el: HTMLElement, prop: Property) =>
+    (prop === "href" ? el.getAttribute(HREF_ATTR) : null) ?? el.getAttribute(LOC_ATTR);
+
+  const propertyKey = (el: HTMLElement, prop: Property) => `${prop}|${propertyLoc(el, prop)}|${el.getAttribute(prop)}`;
+
+  const propertyLock = (el: HTMLElement, prop: Property): string | null =>
+    structure?.isPreview(el)
+      ? "unsaved_item"
+      : !propertyLoc(el, prop)
+        ? "not_annotated"
+        : unresolvableKeys.has(propertyKey(el, prop))
+          ? "managed_elsewhere"
+          : null;
+
+  const propertySource = (el: HTMLElement, prop: Property) =>
+    propertyLock(el, prop)
+      ? undefined
+      : {
+          loc: propertyLoc(el, prop)!.slice(0, 500),
+          pathname: window.location.pathname,
+          tag: el.localName,
+          near: (el instanceof HTMLImageElement ? sourceSrc(el) : (originals.get(el) ?? renderedText(el))).slice(0, 300),
+        };
+
+  const setProperty = (el: HTMLElement, prop: Property, input: string, target: string): string | null => {
+    const source = propertySource(el, prop);
+    if (!source) return "not_available";
+    const value = prop === "alt" ? collapseText(input) : input.trim();
+    if (prop === "href" && !isSafeRichHref(value)) return "link_unsafe";
+    const before = el.getAttribute(prop);
+    const old = before ?? "";
+    if (value === old) return null;
+    const editId = newEditId();
+    edits.set(editId, { kind: prop, el, value: before });
+    el.setAttribute(prop, value);
+    post(
+      createGitMessage("ek:git-property-edit", {
+        editId,
+        target,
+        prop,
+        ...source,
+        oldValue: old.slice(0, 2000),
+        newValue: value,
+      }),
+    );
+    return null;
+  };
+
   const begin = (hit: Hit, point?: { x: number; y: number }) => {
     if (hit.kind === "text") startEdit(hit.el);
     else if (hit.kind === "rich") startRich(hit.el, point);
@@ -1554,9 +1816,95 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     // "rich-locked"/"mixed"/"unresolvable": bewusst keine Aktion und keine Nachricht
   };
 
+  // --- Auswahl-Modell (Canvas) -------------------------------------------------
+
+  /** Das kleinste Auswählbare unter `target` – im Unterschied zu `classify` auch Text, der sich nicht bearbeiten lässt. */
+  const leafOf = (target: Element): Leaf | null => {
+    if (target.closest(`[${UI_ATTR}]`)) return null;
+    // Während der Bearbeitung steckt Text neben einem Icon in einem Wrapper – sonst ginge die Auswahl verloren.
+    if (editing?.el.contains(target)) return { el: editing.el, kind: "text", locked: null };
+    const unsaved = structure?.isPreview(target) ?? false;
+    const hit = unsaved ? null : classify(target);
+    if (hit) {
+      const kind = hit.el instanceof HTMLImageElement ? "image" : hit.el.hasAttribute(RICH_ATTR) ? "rich" : "text";
+      const locked =
+        hit.kind === "mixed"
+          ? "assembled"
+          : hit.kind === "rich-locked"
+            ? "unsupported_markup"
+            : hit.kind === "unresolvable"
+              ? "managed_elsewhere"
+              : null;
+      return { el: hit.el, kind, locked };
+    }
+    if (!(target instanceof HTMLElement) || NON_TEXT_TAGS.has(target.tagName)) return null;
+    if (target instanceof HTMLImageElement) return { el: target, kind: "image", locked: unsaved ? "unsaved_item" : "not_annotated" };
+    const ownText = Array.from(target.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && (node as Text).data.trim() !== "");
+    if (!ownText) return null;
+    return { el: target, kind: "text", locked: unsaved ? "unsaved_item" : target.hasAttribute(LOC_ATTR) ? "unsupported_markup" : "not_annotated" };
+  };
+
+  const LINK_ERRORS: Record<string, string> = { [LINK_UNSAFE]: "link_unsafe", [LINK_NEEDS_SELECTION]: "link_needs_selection" };
+
+  const startCanvas = () =>
+    createCanvas({
+      instance,
+      post,
+      leaf: leafOf,
+      session: () => {
+        if (editing) return { el: editing.el, list: false, format: null, dirty: collapseText(editing.typed ?? editing.rawOld) !== editing.oldText };
+        if (!rich) return null;
+        const range = richSelection();
+        const at = range?.commonAncestorContainer ?? null;
+        // Nach dem Verlinken umschließt die Auswahl den Link, statt in ihm zu liegen.
+        const only = at === rich.el && range!.startOffset + 1 === range!.endOffset ? rich.el.childNodes[range!.startOffset]! : at;
+        return {
+          el: rich.el,
+          list: rich.blocks,
+          dirty: rich.typed !== null && rich.typed.html !== rich.startHtml,
+          format: {
+            bold: queryState("bold"),
+            italic: queryState("italic"),
+            list: enclosing(at, "li") !== null,
+            link: enclosing(only, "a")?.getAttribute("href")?.slice(0, 2000) ?? null,
+          },
+        };
+      },
+      begin: (leaf, point) => {
+        if (leaf.kind === "text") startEdit(leaf.el, point);
+        else if (leaf.kind === "rich") startRich(leaf.el, point);
+        else pickImage(leaf.el as HTMLImageElement);
+      },
+      finish: (commit) => {
+        finishEdit(commit);
+        finishRich(commit);
+      },
+      setText,
+      propertyLock,
+      propertySource,
+      setProperty,
+      format: (command, value) => {
+        const error = richCommand(command, value);
+        return error && (LINK_ERRORS[error] ?? "not_available");
+      },
+      preview: showPreview,
+      previewed: () => previewed?.el ?? null,
+      structure: () => structure,
+      text: (el) => (previewed?.el === el ? previewed.text : renderedText(el)),
+      src: sourceSrc,
+      interactive: INTERACTIVE,
+      uiAttr: UI_ATTR,
+      locAttr: LOC_ATTR,
+      editingAttr: EDITING_ATTR,
+    });
+
   // --- Klick -----------------------------------------------------------------
 
   const onClick = (event: MouseEvent) => {
+    if (canvas?.on) {
+      canvas.click(event);
+      return;
+    }
     const target = event.target;
     if (pill && pillTarget && target instanceof Node && pill.contains(target)) {
       event.preventDefault();
@@ -1573,6 +1921,12 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       }
       return;
     }
+    if (target instanceof Element && structure?.isPreview(target)) {
+      event.preventDefault();
+      event.stopPropagation();
+      showNotice(target, "Save your changes first – you can edit this item once the preview has been updated", "unsaved_item");
+      return;
+    }
     const hit = classify(target);
     if (!hit) return;
     // Gesperrter/zusammengesetzter Text: nichts abfangen (Links funktionieren weiter), nichts melden.
@@ -1587,7 +1941,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   // --- Nachrichten vom Studio --------------------------------------------------
 
   /** Beantwortet ein Hello mit `ek:git-ready` – genau EINMAL pro Seiten-Load
-   *  (je Studio-Origin und Pfad). Das Studio wiederholt sein Hello, bis ein Ready
+   *  (je Bridge, Studio-Origin und Pfad). Das Studio wiederholt sein Hello, bis ein Ready
    *  ankommt; alle weiteren Hellos desselben Loads sind damit schon beantwortet.
    *  Erst ein geänderter Pfad (Client-Navigation) wird erneut gemeldet. */
   const sendReady = () => {
@@ -1597,7 +1951,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     if (shared.ready?.origin === origin && shared.ready.pathname === lastPath) return;
     shared.ready = { origin, pathname: lastPath };
     const annotated = document.querySelectorAll(`[${LOC_ATTR}]`).length;
-    post(createGitMessage("ek:git-ready", { pathname: lastPath, annotated }));
+    post(createGitMessage("ek:git-ready", { pathname: lastPath, annotated, features: ["canvas", "move", "use", "keys", "marked", "restore", "redo"], instance }));
   };
 
   const activate = (origin: string, solicited: boolean) => {
@@ -1609,7 +1963,8 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       styleEl.textContent =
         `[${HOVER_ATTR}],[${EDITING_ATTR}]{outline:2px solid ${ACCENT}!important;outline-offset:2px!important}` +
         `[${HOVER_ATTR}="text"],[${HOVER_ATTR}="rich"],[${EDITING_ATTR}]{cursor:text!important}` +
-        `[${HOVER_ATTR}="image"]{cursor:pointer!important}`;
+        `[${HOVER_ATTR}="image"]{cursor:pointer!important}` +
+        STRUCTURE_STYLES;
       document.head.appendChild(styleEl);
 
       // Container der eigenen UI: 0×0 groß und ohne Pointer-Events – er fängt nie
@@ -1661,6 +2016,9 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       document.addEventListener("mouseover", onMouseOver, true);
       document.addEventListener("keydown", onKeyDown, true);
       window.addEventListener("scroll", onScroll, true);
+      // `beforeunload` zuerst: was erst bei `pagehide` abgeht, kommt in Chrome ohne `source` an –
+      // und ohne Absender nimmt das Studio zu Recht nichts an.
+      for (const type of LEAVING) window.addEventListener(type, leave);
       // Routenwechsel erst ab jetzt beobachten (History-Patch nur im Studio-iframe).
       try {
         stopWatching = options.watchNavigation?.(() => bridge.navigated(window.location.pathname)) ?? null;
@@ -1676,7 +2034,12 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
     }
     // Nach einem Reload (Origin aus dem sessionStorage) wird still aktiviert: das
     // Ready ist immer die Antwort auf ein Hello, nie eine zweite, eigene Meldung.
-    if (solicited) sendReady();
+    // Ausnahme: diese Bridge löst in derselben Seite eine ab, die das Studio schon kennt
+    // (neu eingehängte Komponente). Kennung und Einstellungen sind dann hinfällig –
+    // sie meldet sich von selbst, denn das Studio schickt kein Hello mehr.
+    const replaces = first && shared.ready?.origin === origin;
+    if (replaces) shared.ready = null;
+    if (solicited || replaces) sendReady();
   };
 
   /**
@@ -1691,6 +2054,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
    * einen Zwischenstand.
    */
   const revert = (editId: string): HTMLElement | null => {
+    endPreview();
     const record = edits.get(editId);
     if (!record) return null;
     // Map = Einfügereihenfolge: der nächste spätere Edit desselben Elements.
@@ -1713,7 +2077,7 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       if (editing?.el === record.el) finishEdit(false);
       restore(record.el, record.nodes);
       // Kein Edit dieses Elements mehr offen → es zeigt wieder sein Original.
-      const stillEdited = Array.from(edits.values()).some((other) => other.el === record.el);
+      const stillEdited = Array.from(edits.values()).some((other) => other.el === record.el && other.kind === "text");
       if (!stillEdited) originals.delete(record.el);
     } else if (record.kind === "rich") {
       if (later?.kind === "rich") {
@@ -1723,13 +2087,13 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       }
       if (rich?.el === record.el) finishRich(false);
       restoreRich(record.el, record.saved);
-      const stillEdited = Array.from(edits.values()).some((other) => other.el === record.el);
+      const stillEdited = Array.from(edits.values()).some((other) => other.el === record.el && other.kind === "rich");
       if (stillEdited) richCurrent.set(record.el, record.oldHtml);
       else {
         richCurrent.delete(record.el);
         richOriginals.delete(record.el);
       }
-    } else {
+    } else if (record.kind === "image") {
       if (later?.kind === "image") {
         later.src = record.src;
         later.srcset = record.srcset;
@@ -1739,8 +2103,63 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       setAttr(record.el, "srcset", record.srcset);
       setAttr(record.el, "sizes", record.sizes);
       setAttr(record.el, "src", record.src);
+    } else {
+      if (later?.kind === record.kind) later.value = record.value;
+      else setAttr(record.el, record.kind, record.value);
     }
     return record.el;
+  };
+
+  const lookOf = ({ kind, el }: EditRecord): string =>
+    kind === "text" || kind === "rich"
+      ? el.innerHTML
+      : JSON.stringify((kind === "image" ? ["src", "srcset", "sizes"] : [kind]).map((name) => el.getAttribute(name)));
+
+  /** Hält fest, was `record.el` gerade zeigt. */
+  const keep = (record: EditRecord): (() => void) => {
+    const { el } = record;
+    if (record.kind === "text") {
+      const nodes = snapshot(el);
+      return () => {
+        restore(el, nodes);
+        if (!originals.has(el)) originals.set(el, record.original);
+      };
+    }
+    if (record.kind === "rich") {
+      const nodes = Array.from(el.childNodes).map((node) => node.cloneNode(true));
+      const [original, current] = [richOriginals.get(el), richCurrent.get(el)];
+      return () => {
+        restoreRich(el, nodes);
+        if (original !== undefined) richOriginals.set(el, original);
+        if (current !== undefined) richCurrent.set(el, current);
+      };
+    }
+    const values = (record.kind === "image" ? ["srcset", "sizes", "src"] : [record.kind]).map((name) => [name, el.getAttribute(name)] as const);
+    return () => values.forEach(([name, value]) => setAttr(el, name, value));
+  };
+
+  /** `ek:git-revert`: wie `revert`, lässt sich per `ek:git-reapply` wiederholen. */
+  const undoEdit = (editId: string) => {
+    endPreview();
+    const record = edits.get(editId);
+    const busy = record && (editing?.el === record.el || rich?.el === record.el);
+    const again = record && !busy ? keep(record) : null;
+    revert(editId);
+    if (record && again) undone.set(editId, { record, before: lookOf(record), again });
+  };
+
+  const reapply = (editId: string) => {
+    endPreview();
+    const last = undone.get(editId);
+    undone.delete(editId);
+    const el = last?.record.el;
+    // Nur auf genau dem Stand, den die Rücknahme hinterließ – sonst stünde alter Text auf neuem.
+    if (!last || !el?.isConnected || editing?.el === el || rich?.el === el || lookOf(last.record) !== last.before) {
+      canvas?.changed("gone");
+      return;
+    }
+    last.again();
+    edits.set(editId, last.record);
   };
 
   // --- Scroll-Position (Erhalt über Preview-Reloads) ----------------------------
@@ -1801,8 +2220,60 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       record.el.removeAttribute("srcset");
       record.el.removeAttribute("sizes");
       record.el.setAttribute("src", message.src);
+    } else if (message.type === "ek:git-structure") {
+      if (message.enabled && !structure) {
+        structure = createStructure({
+          post,
+          newEditId,
+          busy: () => editing !== null || rich !== null,
+          renderedText,
+          originalText: (el) => originals.get(el) ?? null,
+          isSimpleText,
+          sourceSrc,
+          notice: (code) => canvas?.changed(code),
+          active: () => canvas?.on ?? false,
+          changed: () => canvas?.refresh(),
+        });
+      }
+      structure?.setEnabled(message.enabled, message.checked === true);
+    } else if (message.type === "ek:git-list-tools") {
+      structure?.allow(message.lists);
     } else if (message.type === "ek:git-revert") {
-      revert(message.editId);
+      if (!structure?.revert(message.editId, true)) undoEdit(message.editId);
+      canvas?.refresh();
+    } else if (message.type === "ek:git-reapply") {
+      if (!structure?.reapply(message.editId)) reapply(message.editId);
+      canvas?.refresh();
+    } else if (message.type === "ek:git-canvas") {
+      if (!canvas && !message.enabled) return;
+      canvas ??= startCanvas();
+      canvas.configure(message);
+      if (message.enabled) {
+        setHover(null);
+        hidePill();
+        hideNotice();
+        toolbar?.hide();
+          }
+      // Listen anfragen und ausgeblendete Sektionen zeigen – beides erst mit dem Auswahl-Modell.
+      structure?.scan();
+    } else if (message.type === "ek:git-select") {
+      canvas?.select(message);
+    } else if (message.type === "ek:git-action") {
+      canvas?.action(message);
+    } else if (message.type === "ek:git-move") {
+      canvas?.move(message);
+    } else if (message.type === "ek:git-restore") {
+      restoreEdits(message.edits);
+    } else if (message.type === "ek:git-format") {
+      canvas?.format(message);
+    } else if (message.type === "ek:git-set-text") {
+      canvas?.setText(message);
+    } else if (message.type === "ek:git-set-property") {
+      canvas?.setProperty(message);
+    } else if (message.type === "ek:git-preview-text") {
+      canvas?.preview(message);
+    } else if (message.type === "ek:git-get-outline") {
+      canvas?.outline();
     } else if (message.type === "ek:git-get-scroll") {
       const finite = (value: number) => (Number.isFinite(value) ? value : 0);
       post(createGitMessage("ek:git-scroll", { x: finite(window.scrollX), y: finite(window.scrollY) }));
@@ -1813,18 +2284,32 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
       // das Element erst markiert, wenn es wieder seinen Originalinhalt zeigt.
       const reason = message.reason.slice(0, 200);
       const affected = new Set<HTMLElement>();
+      // Linkziel und Alt-Text sperren nur sich selbst, nicht den Text des Elements.
+      const lockedProperties = new Map<HTMLElement, Property>();
       for (const editId of message.editIds) {
+        if (structure?.lock(editId)) continue;
+        const kind = edits.get(editId)?.kind;
         const el = revert(editId);
-        if (el) affected.add(el);
+        if (!el) continue;
+        if (kind === "href" || kind === "alt") lockedProperties.set(el, kind);
+        else affected.add(el);
+      }
+      for (const [el, prop] of lockedProperties) {
+        for (const [otherId, other] of Array.from(edits)) if (other.el === el && other.kind === prop) revert(otherId);
+        unresolvableKeys.set(propertyKey(el, prop), reason);
       }
       for (const el of affected) {
         // Weitere, nicht genannte Edits desselben Elements wären danach unsichtbar
         // „offen“ – sie gehören zum selben, nicht auflösbaren Inhalt.
-        for (const [otherId, other] of Array.from(edits)) if (other.el === el) revert(otherId);
+        for (const [otherId, other] of Array.from(edits)) if (other.el === el && other.kind !== "href" && other.kind !== "alt") revert(otherId);
         unresolvableKeys.set(unresolvableKey(el, contentOf(el)), reason);
         el.setAttribute(UNRESOLVABLE_ATTR, reason);
         richOk.delete(el);
         if (hovered === el) setHover(null);
+      }
+      if (canvas?.on) {
+        canvas.refresh();
+        return;
       }
       if (pillTarget && affected.has(pillTarget.el)) hidePill();
       // Der Zeiger steht meist noch auf dem gerade bearbeiteten Element: den Hinweis
@@ -1854,26 +2339,41 @@ export function createBridge(origins: string[], options: BridgeOptions = {}, hel
   } catch {
     // siehe oben
   }
+  const known = shared.ready?.origin;
+  if (!studioOrigin && known && origins.includes(known)) activate(known, false);
 
   const bridge: Bridge = {
     navigated(pathname) {
       if (!studioOrigin || pathname === lastPath) return;
       lastPath = pathname;
+      leave();
       hidePill();
-      post(createGitMessage("ek:git-navigated", { pathname }));
+        post(createGitMessage("ek:git-navigated", { pathname }));
+      canvas?.reset();
+      // Der Router meldet den Pfad oft vor dem Rendern der neuen Seite.
+      if (scanTimer) clearTimeout(scanTimer);
+      scanTimer = setTimeout(() => {
+        structure?.scan();
+        canvas?.refresh();
+      }, SCAN_DELAY_MS);
     },
     destroy() {
       if (destroyed) return;
       destroyed = true;
       if (shared.active === bridge) shared.active = null;
       window.removeEventListener("message", onMessage);
-      if (editing) finishEdit(false);
-      if (rich) finishRich(false);
+      leave();
+      if (scanTimer) clearTimeout(scanTimer);
+      canvas?.destroy();
+      canvas = null;
+      structure?.destroy();
+      structure = null;
       toolbar?.destroy();
       document.removeEventListener("click", onClick, true);
       document.removeEventListener("mouseover", onMouseOver, true);
       document.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("scroll", onScroll, true);
+      for (const type of LEAVING) window.removeEventListener(type, leave);
       if (pillTimer) clearTimeout(pillTimer);
       if (noticeTimer) clearTimeout(noticeTimer);
       cancelScroll();

@@ -9,8 +9,9 @@ const lessons = [
 ];
 
 export default function Home() {
+  // data-ek-sections: kein `page.tsx` – die Kinder von <main> ausdrücklich als Sektionen freigeben.
   return (
-    <main>
+    <main data-ek-sections>
       <h1>Riding lessons for every level</h1>
       <p>Small groups, patient horses, open all year.</p>
       <img src="/hero.svg" alt="A horse in a paddock" width={320} height={180} />

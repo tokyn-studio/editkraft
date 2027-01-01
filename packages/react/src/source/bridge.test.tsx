@@ -119,7 +119,7 @@ describe("EditkraftSourceBridge", () => {
     expect(post).not.toHaveBeenCalled();
     fromStudio(createMessage("ek:git-hello", {}));
     expect(post).toHaveBeenCalledWith(
-      createMessage("ek:git-ready", { pathname: window.location.pathname, annotated: 5 }),
+      createMessage("ek:git-ready", { pathname: window.location.pathname, annotated: 5, features: expect.arrayContaining(["canvas"]), instance: expect.any(String) }),
       STUDIO,
     );
   });
@@ -500,7 +500,8 @@ describe("EditkraftSourceBridge", () => {
       </>,
     );
     fromStudio(createMessage("ek:git-hello", {}));
-    expect(sent("ek:git-ready")).toHaveLength(1);
+    // Höchstens ein Ready je Bridge; das letzte gehört der, die aktiv ist.
+    expect(new Set(sent("ek:git-ready").map((ready) => ready.instance)).size).toBe(sent("ek:git-ready").length);
     expect(document.querySelectorAll("[data-ek-git-ui]").length).toBe(5);
     const h1 = container.querySelector("h1")!;
     fireEvent.click(h1);

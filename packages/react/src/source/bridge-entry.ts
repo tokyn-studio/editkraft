@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { Bridge, BridgeOptions } from "./bridge-core";
-import { GIT_SESSION_KEY, isGitHello } from "./git-hello";
+import { GIT_REGISTRY_KEY, GIT_SESSION_KEY, isGitHello } from "./git-hello";
 
 /**
  * Der winzige, statisch gebundene Teil der Preview-Bridge. Er läuft auf JEDER
@@ -101,6 +101,8 @@ export function useEditkraftSourceBridge(
     } catch {
       // Storage im Third-Party-iframe ggf. gesperrt – dann eben neuer Handshake
     }
+    // Wieder eingehängt: das Studio kennt diese Seite schon und schickt kein Hello mehr.
+    if ((window as { [GIT_REGISTRY_KEY]?: { ready: unknown } })[GIT_REGISTRY_KEY]?.ready) start();
 
     return () => {
       unmounted = true;
